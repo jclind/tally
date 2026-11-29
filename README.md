@@ -34,5 +34,8 @@ To keep tally running in the background and sync every morning at 7:00, run `bin
 - Plaid's free Trial plan allows 10 connected institutions for life, and removing one doesn't give the slot back.
   Fix a broken connection with Fix connection on the Accounts page instead of linking the bank again.
 - `data/tally.db` holds your access tokens. Back it up; losing it means linking every bank again.
+- The morning sync, `bin/daily.mjs`, and the server share a secret. tally writes it to `~/.config/tally/job-secret`
+  the first time it starts, with nothing for you to set up, and the two API routes the sync uses refuse any caller
+  without it. Run the sync as the same user as the server, so it can read that file.
 
 Tests: `npm test`. No dependencies, Node built-ins only. MIT license.

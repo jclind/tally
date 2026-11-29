@@ -207,6 +207,14 @@ dated in the last 10 days, a budget gone over, a goal reached) to Discord when a
 Settings, or `DISCORD_WEBHOOK_URL` in `~/.config/tally/discord.env` from before the setting. Long posts are split into several messages, and each message's alerts are marked
 sent only after Discord accepts that message.
 
+The job's two routes, `POST /api/daily` and `POST /api/alerts-sent`, answer only to a secret: `JOB_ONLY` in
+`server.mjs`, with the file handling in `lib/job-secret.mjs`. It is 32 random bytes in `~/.config/tally/job-secret`,
+mode 600, or the path in `TALLY_JOB_SECRET`. The server makes the file when it starts, and the job sends its contents
+in the `x-tally-job-secret` header. The page never calls those routes, and without the secret any device that can open
+the page could read the Discord webhook from the first one. A route the page calls can't use it, since the page has no
+way to read the file. A missing or wrong secret is a 403, which the job reports like any failed sync. Deleting the
+file and restarting tally makes a new one. Tests always set `TALLY_JOB_SECRET`, so they never touch the real file.
+
 ## Sync and settings
 
 One full sync runs at a time (`syncAllOnce`). Besides the daily job and the Sync button, tally syncs when it starts and

@@ -14,10 +14,13 @@ const body = (req) => new Promise((ok) => { let s = ""; req.on("data", (c) => (s
 
 test("many alerts go out in several Discord messages, and only posted ones are marked sent", async () => {
   const alerts = Array.from({ length: 40 }, (_, i) => ({ key: `k${i}`, text: `Alert number ${i}: ${"x".repeat(60)}` }));
-  const marked = [], posts = [];
+  const marked = [], posts = [], refused = [];
   let failAfter = Infinity, sendHook;
+  // Like tally, the fake answers the job's two routes only to the secret in the file the job reads.
+  const secret = "ab".repeat(32);
   const tally = await listen(async (req, res) => {
     const b = await body(req);
+    if (req.headers["x-tally-job-secret"] !== secret) { refused.push(req.url); return res.writeHead(403).end("{}"); }
     if (req.url === "/api/daily") return res.end(JSON.stringify({ alerts, errors: [], ...(sendHook ? { webhook: sendHook } : {}) }));
     if (req.url === "/api/alerts-sent") { marked.push(...b.keys); return res.end("{}"); }
     res.writeHead(404).end();
@@ -29,8 +32,9 @@ test("many alerts go out in several Discord messages, and only posted ones are m
   });
   const dir = mkdtempSync(join(tmpdir(), "tally-daily-"));
   writeFileSync(join(dir, "discord.env"), `DISCORD_WEBHOOK_URL=http://127.0.0.1:${discord.address().port}/hook\n`);
+  writeFileSync(join(dir, "job-secret"), secret + "\n");
   const run = () => new Promise((ok) => {
-    const p = spawn(process.execPath, [join(root, "bin/daily.mjs")], { env: { ...process.env, TALLY_PORT: String(tally.address().port), TALLY_DISCORD: join(dir, "discord.env"), TALLY_PAGE_URL: "" }, stdio: "ignore" });
+    const p = spawn(process.execPath, [join(root, "bin/daily.mjs")], { env: { ...process.env, TALLY_PORT: String(tally.address().port), TALLY_DISCORD: join(dir, "discord.env"), TALLY_JOB_SECRET: join(dir, "job-secret"), TALLY_PAGE_URL: "" }, stdio: "ignore" });
     p.on("exit", ok);
   });
   try {
@@ -39,6 +43,7 @@ test("many alerts go out in several Discord messages, and only posted ones are m
     assert.ok(posts.every((p) => p.length <= 2000));
     assert.equal(posts.join("\n").split("\n").length, 40, "every alert posted, none cut off");
     assert.deepEqual(marked, alerts.map((a) => a.key));
+    assert.deepEqual(refused, [], "the job sent the secret on both routes");
 
     posts.length = 0; marked.length = 0; failAfter = 1;
     assert.equal(await run(), 1, "a failed post fails the job");
@@ -52,6 +57,15 @@ test("many alerts go out in several Discord messages, and only posted ones are m
     assert.equal(await run(), 0);
     assert.ok(otherPosts > 0 && posts.length === 0, "posted to the webhook tally sent");
     other.close();
+
+    // With no secret file the job can't sync. It says so in one post and marks nothing sent.
+    rmSync(join(dir, "job-secret"));
+    posts.length = 0; marked.length = 0; sendHook = undefined;
+    assert.equal(await run(), 0);
+    assert.deepEqual(refused, ["/api/daily"]);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0], /daily sync didn't run/);
+    assert.equal(marked.length, 0);
   } finally {
     tally.close(); discord.close(); rmSync(dir, { recursive: true, force: true });
   }

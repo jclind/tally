@@ -6,6 +6,7 @@
 import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
+import { JOB_HEADER, readJobSecret } from "../lib/job-secret.mjs";
 
 const PORT = Number(process.env.TALLY_PORT || 3400);
 const BASE = `http://localhost:${PORT}`;
@@ -20,8 +21,10 @@ function webhook() {
 }
 
 // The daily sync walks every bank one after another, so it gets 15 minutes; Discord gets 30 seconds a post.
+// tally answers these two routes only to the secret it wrote when it started, which lib/job-secret.mjs reads here on
+// every call. With no file yet, tally answers 403 and the run reports it like any other failed sync.
 async function post(path, body, ms = 15 * 60_000) {
-  const r = await fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(ms) });
+  const r = await fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json", origin: BASE, [JOB_HEADER]: readJobSecret() ?? "" }, body: JSON.stringify(body ?? {}), signal: AbortSignal.timeout(ms) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
   return j;

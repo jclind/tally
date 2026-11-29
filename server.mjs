@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import * as report from "./lib/report.mjs";
+import { JOB_HEADER, jobSecret, sameSecret } from "./lib/job-secret.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 // The running code: the version in package.json, and the commit it was started from when tally runs from a git
@@ -462,7 +463,8 @@ const routes = {
   "POST /api/goal": (body) => report.setGoal(db, body),
   "POST /api/stream-kind": (body) => report.setStreamKind(db, body),
   "POST /api/stream-name": (body) => report.setStreamName(db, body),
-  // The daily job: sync everything, write the backup snapshot, and return alerts not sent yet.
+  // The daily job: sync everything, write the backup snapshot, and return alerts not sent yet. It returns the Discord
+  // webhook, so it and alerts-sent answer only to the job's secret. See JOB_ONLY below.
   "POST /api/daily": async () => {
     const results = await syncAllOnce();
     const set = settings(), on = set.alerts === "on";
@@ -478,9 +480,20 @@ const routes = {
   "POST /api/settings": (body) => { saveSettings(body); return publicSettings(); },
 };
 
+// Routes for bin/daily.mjs alone. The page never calls them, so they need the secret the job reads from a file on
+// this machine. lib/job-secret.mjs has the file. The Origin check can't tell the job from another device, since any
+// caller can send any header.
+const JOB_ONLY = new Set(["POST /api/daily", "POST /api/alerts-sent"]);
+function fromJob(req) {
+  try { return sameSecret(req.headers[JOB_HEADER], jobSecret()); }
+  catch (e) { console.error(now(), "job secret", e.message); return false; }
+}
+
 const server = http.createServer(async (req, res) => {
   if (!allowed(req)) return send(res, 403, { error: "localhost only" });
-  const url = new URL(req.url, "http://x");
+  // A request line like "GET //" has no URL to parse. Left uncaught, the throw would stop the server.
+  let url;
+  try { url = new URL(req.url, "http://x"); } catch { return send(res, 400, { error: "bad request" }); }
   if (req.method === "GET" && STATIC[url.pathname]) {
     const [file, type] = STATIC[url.pathname];
     return send(res, 200, readFileSync(join(ROOT, "public", file)), type);
@@ -494,6 +507,7 @@ const server = http.createServer(async (req, res) => {
   }
   const route = routes[`${req.method} ${url.pathname}`];
   if (!route) return send(res, 404, { error: "not found" });
+  if (JOB_ONLY.has(`${req.method} ${url.pathname}`) && !fromJob(req)) return send(res, 403, { error: "the daily job's secret is missing or wrong" });
   try {
     const body = req.method === "POST" ? await readBody(req) : {};
     const out = await route(body, res, url.searchParams);
@@ -505,6 +519,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => console.log(`${now()} tally ${VERSION}${BUILD ? ` (${BUILD.commit})` : ""} on http://localhost:${PORT} (keys ${loadKeys() ? "found" : "missing"})`));
+// Make the daily job's secret now, so the file is there before the job's first run.
+try { jobSecret(); } catch (e) { console.error(now(), "job secret", e.message); }
 // Logos for transactions synced before this ran, or whose download failed last time.
 warmLogos();
 // A computer that was off overnight catches up once it starts. The wait gives a laptop's network time to come up.

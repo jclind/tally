@@ -3,7 +3,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, statSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,7 +53,7 @@ before(async () => {
   writeFileSync(join(dir, "plaid.env"), `PLAID_CLIENT_ID=cid\nPLAID_SECRET=sec\nPLAID_HOST=http://127.0.0.1:${fake.address().port}\n`);
   const port = 34000 + Math.floor(Math.random() * 1000);
   base = `http://localhost:${port}`;
-  app = spawn(process.execPath, [join(root, "server.mjs")], { env: { ...process.env, TALLY_PORT: String(port), TALLY_KEYS: join(dir, "plaid.env"), TALLY_DATA: join(dir, "data"), TALLY_DISCORD: join(dir, "discord.env"), TALLY_PAYOUTS: join(dir, "payouts.mjs"), TALLY_LOGO_HOSTS: `127.0.0.1:${fake.address().port}` }, stdio: "pipe" });
+  app = spawn(process.execPath, [join(root, "server.mjs")], { env: { ...process.env, TALLY_PORT: String(port), TALLY_KEYS: join(dir, "plaid.env"), TALLY_DATA: join(dir, "data"), TALLY_DISCORD: join(dir, "discord.env"), TALLY_PAYOUTS: join(dir, "payouts.mjs"), TALLY_JOB_SECRET: join(dir, "job-secret"), TALLY_LOGO_HOSTS: `127.0.0.1:${fake.address().port}` }, stdio: "pipe" });
   for (let i = 0; i < 50; i++) {
     if (await fetch(base + "/api/status").then(() => true, () => false)) return;
     await new Promise((r) => setTimeout(r, 100));
@@ -67,6 +67,10 @@ const stop = (child) => new Promise((done) => { if (!child || child.exitCode !==
 after(async () => { await stop(app); fake?.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const post = (path, body) => fetch(base + path, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) }).then((r) => r.json());
+// A POST the way bin/daily.mjs sends it, with the secret the server wrote when it started. Pass another secret, or
+// null for no header, to play a caller that isn't the job.
+const jobSecret = () => readFileSync(join(dir, "job-secret"), "utf8");
+const jobPost = (path, body, secret = jobSecret()) => fetch(base + path, { method: "POST", headers: { "content-type": "application/json", origin: base, ...(secret === null ? {} : { "x-tally-job-secret": secret }) }, body: JSON.stringify(body) });
 
 test("link token asks for 730 days and the right products", async () => {
   assert.equal((await post("/api/link-token", { kind: "bank" })).link_token, "link-test");
@@ -222,7 +226,13 @@ test("POST from another origin is refused", async () => {
   assert.equal(r.status, 403);
 });
 
-// Last in the file: it runs one more sync, which the earlier tests' fake replies don't expect.
+test("a request line with no URL to parse gets a 400, and the server keeps running", async () => {
+  const status = await new Promise((ok, bad) => http.request({ host: "127.0.0.1", port: new URL(base).port, path: "//", headers: { host: new URL(base).host } }, (res) => { res.resume(); ok(res.statusCode); }).on("error", bad).end());
+  assert.equal(status, 400);
+  assert.equal((await fetch(base + "/api/status")).status, 200);
+});
+
+// From here on the tests run more syncs, which the earlier tests' fake replies don't expect.
 test("settings save and check their values, and sync on open runs only when it's due", async () => {
   const get = () => fetch(base + "/api/settings").then((r) => r.json());
   const s0 = await get();
@@ -261,12 +271,36 @@ test("settings save and check their values, and sync on open runs only when it's
   const saved = await post("/api/settings", { discordWebhook: hook });
   assert.equal(saved.webhook, "settings");
   assert.ok(!JSON.stringify(await get()).includes("webhooks/123"), "the page never gets the webhook back");
-  let daily = await post("/api/daily", {});
+  let daily = await jobPost("/api/daily", {}).then((r) => r.json());
   assert.deepEqual([daily.alerts, daily.webhook], [[], null], "alerts off: nothing to post");
   await post("/api/settings", { alerts: "on" });
-  daily = await post("/api/daily", {});
+  daily = await jobPost("/api/daily", {}).then((r) => r.json());
   assert.equal(daily.webhook, hook);
   assert.ok(Array.isArray(daily.alerts));
+});
+
+test("the daily job's two routes answer only to the secret the server wrote", async () => {
+  const secret = jobSecret();
+  assert.match(secret, /^[0-9a-f]{64}$/, "made on a first start, with no setup step");
+  // Windows doesn't use file modes.
+  if (process.platform !== "win32") assert.equal(statSync(join(dir, "job-secret")).mode & 0o777, 0o600);
+  const syncs = () => calls.filter((c) => c.path === "/transactions/sync").length;
+  const before = syncs();
+  for (const path of ["/api/daily", "/api/alerts-sent"]) {
+    const none = await jobPost(path, { keys: [] }, null);
+    assert.equal(none.status, 403, `${path} with no secret`);
+    assert.ok(!JSON.stringify(await none.json()).includes("webhooks/123"), "a refusal never carries the webhook");
+    assert.equal((await jobPost(path, { keys: [] }, "0".repeat(64))).status, 403, `${path} with a wrong secret`);
+    assert.equal((await jobPost(path, { keys: [] }, secret.slice(0, 63))).status, 403, `${path} with part of the secret`);
+  }
+  assert.equal(syncs(), before, "a refused call syncs nothing");
+  const daily = await jobPost("/api/daily", {});
+  assert.equal(daily.status, 200);
+  assert.equal((await daily.json()).webhook, "https://discord.com/api/webhooks/123/abc-DEF_9");
+  const sent = await jobPost("/api/alerts-sent", { keys: [] });
+  assert.deepEqual([sent.status, await sent.json()], [200, { ok: true }]);
+  // The page's own routes take no secret.
+  assert.equal((await fetch(base + "/api/sync-if-due", { method: "POST", headers: { "content-type": "application/json", origin: base }, body: "{}" })).status, 200);
 });
 
 test("sandbox keys keep their data in sandbox.db, apart from tally.db, read from a UTF-16 keys file", async () => {
@@ -275,7 +309,7 @@ test("sandbox keys keep their data in sandbox.db, apart from tally.db, read from
   const keys = `PLAID_CLIENT_ID=cid\r\nPLAID_SECRET=sec\r\nPLAID_ENV=sandbox\r\nPLAID_HOST=http://127.0.0.1:${fake.address().port}\r\n`;
   writeFileSync(join(sdir, "plaid.env"), Buffer.from("\uFEFF" + keys, "utf16le"));
   const port = 35000 + Math.floor(Math.random() * 1000), sbase = `http://localhost:${port}`;
-  const s = spawn(process.execPath, [join(root, "server.mjs")], { env: { ...process.env, TALLY_PORT: String(port), TALLY_KEYS: join(sdir, "plaid.env"), TALLY_DATA: join(sdir, "data"), TALLY_DISCORD: join(sdir, "discord.env"), TALLY_PAYOUTS: join(sdir, "payouts.mjs") }, stdio: "pipe" });
+  const s = spawn(process.execPath, [join(root, "server.mjs")], { env: { ...process.env, TALLY_PORT: String(port), TALLY_KEYS: join(sdir, "plaid.env"), TALLY_DATA: join(sdir, "data"), TALLY_DISCORD: join(sdir, "discord.env"), TALLY_PAYOUTS: join(sdir, "payouts.mjs"), TALLY_JOB_SECRET: join(sdir, "job-secret") }, stdio: "pipe" });
   try {
     let set;
     for (let i = 0; i < 50 && !set; i++) set = await fetch(sbase + "/api/settings").then((r) => r.json(), () => null) ?? await new Promise((r) => setTimeout(r, 100));
