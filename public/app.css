@@ -389,7 +389,7 @@ table.tx { width: 100%; border-collapse: collapse; font-size: 16px; table-layout
 /* Settings on Accounts: a label on the left, its control on the right. */
 .sets .setrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .sets .setrow:first-of-type { margin-top: 6px; }
-.sets .setrow label { font-weight: 600; }
+.sets .setrow label, .sets .setrow .lbl { font-weight: 600; }
 .sets .setrow.stacked { flex-direction: column; align-items: stretch; gap: 8px; }
 .sets .setrow.stacked select { max-width: none; width: 100%; }
 .sets .setrow.stacked, .sets .setrow.plain { border-bottom: 0; }

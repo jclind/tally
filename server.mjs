@@ -110,6 +110,9 @@ async function plaid(path, body) {
 }
 
 const itemCount = () => db.prepare("SELECT count(*) n FROM items").get().n;
+// Link tokens for new connections that this run of tally handed out while under the limit, each with the time Plaid
+// stops taking it, 4 hours on. exchange() reads it.
+const issued = new Map();
 
 // kind "bank": banks and cards, transactions required. kind "brokerage": investments required.
 // days_requested is fixed when the Item is created, so ask for the most Plaid gives (730 days) now.
@@ -130,10 +133,21 @@ async function linkToken({ kind, itemId }) {
   const products = kind === "brokerage"
     ? { products: ["investments"], optional_products: ["transactions"] }
     : { products: ["transactions"], optional_products: ["investments"] };
-  return plaid("/link/token/create", { ...base, ...products, transactions: { days_requested: 730 } });
+  const r = await plaid("/link/token/create", { ...base, ...products, transactions: { days_requested: 730 } });
+  for (const [token, until] of issued) if (until < Date.now()) issued.delete(token);
+  issued.set(r.link_token, Date.now() + 4 * 3600_000);
+  return r;
 }
 
-async function exchange({ public_token, institution, kind }) {
+// The limit holds here as well as in linkToken, for a caller that skips linkToken or holds a token from before the
+// limit was lowered. Plaid makes the connection when its window finishes, so refusing here can't give the slot back.
+// It only keeps the bank out of tally. That is why a bank linked with a token tally handed out under the limit is
+// always kept: when two links race for the last slot, both land, and no slot is spent on a bank tally then drops.
+async function exchange({ public_token, link_token, institution, kind }) {
+  const cap = Number(settings().itemCap);
+  const ours = issued.get(link_token) > Date.now();
+  issued.delete(link_token);
+  if (itemCount() >= cap && !ours) throw Object.assign(new Error(`All ${cap} connections are used, so this bank wasn't added.`), { status: 409 });
   const r = await plaid("/item/public_token/exchange", { public_token });
   db.prepare(`INSERT OR REPLACE INTO items (item_id, access_token, institution_id, institution_name, kind, created_at)
               VALUES (?, ?, ?, ?, ?, ?)`).run(r.item_id, r.access_token, institution?.institution_id ?? null,
@@ -360,18 +374,24 @@ function webhook() {
   return readText(DISCORD).match(/^DISCORD_WEBHOOK_URL=(.+)$/m)?.[1].trim().replace(/^["']|["']$/g, "") || null;
 }
 // What the Settings page sees: never the webhook itself, only where it comes from.
-function publicSettings() {
+// local says whether this browser may change the LOCAL_ONLY settings, so the page shows them as fields or as text.
+function publicSettings(local) {
   const { discordWebhook, ...rest } = settings();
   const k = loadKeys();
-  return { ...rest, webhook: discordWebhook ? "settings" : webhook() ? "file" : null, plaidEnv: k?.env ?? null, keysPath: KEYS, dataPath: dbPath,
+  return { ...rest, local, webhook: discordWebhook ? "settings" : webhook() ? "file" : null, plaidEnv: k?.env ?? null, keysPath: KEYS, dataPath: dbPath,
     version: VERSION, build: BUILD };
 }
-function saveSettings(body) {
+// The two settings that could do lasting harm from another device: where alerts are posted, and how many Plaid
+// connections tally will make. They change only from a browser on this computer. A value saved earlier keeps working.
+const LOCAL_ONLY = new Set(["discordWebhook", "itemCap"]);
+// Every key is checked before any is saved, so a refused request changes nothing.
+function saveSettings(body, local) {
   const set = db.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value");
   for (const [k, v] of Object.entries(body)) {
     if (!SETTINGS[k]?.ok(String(v))) throw Object.assign(new Error(`${k} can't be ${JSON.stringify(v)}`), { status: 400 });
-    set.run(k, String(v));
+    if (LOCAL_ONLY.has(k) && !local) throw Object.assign(new Error("Change this in a browser on the computer that runs tally."), { status: 403 });
   }
+  for (const [k, v] of Object.entries(body)) set.run(k, String(v));
   return settings();
 }
 
@@ -420,6 +440,15 @@ function allowed(req) {
   const origin = req.headers.origin;
   try { return !!origin && new URL(origin).host === req.headers.host; } catch { return false; }
 }
+
+// Whether a request came straight from this computer, with no proxy in between. tally listens on loopback only, so
+// the socket says "local" for every caller, and the only sign of a proxy is a header the proxy adds. tailscale serve
+// sets X-Forwarded-Host on every request it passes on. A caller behind it can add headers but can't take that one
+// away, and a forwarded header it adds itself only gets it refused. So the trust boundary is this computer: a program
+// running here, or an ssh tunnel into it, counts as local. So would anything that passes requests on with no forwarded
+// header, such as a plain TCP forward, since the caller then picks the Host. Don't put tally behind one of those.
+const FORWARDED = ["x-forwarded-host", "x-forwarded-for", "x-forwarded-proto", "forwarded", "x-real-ip", "via"];
+const isLocal = (req) => LOOPBACK.test(req.headers.host ?? "") && !FORWARDED.some((h) => req.headers[h] !== undefined);
 
 const readBody = (req) => new Promise((ok, bad) => {
   let s = ""; req.on("data", (c) => { s += c; if (s.length > 1e5) req.destroy(); });
@@ -476,8 +505,8 @@ const routes = {
   "POST /api/sync": async (body) => ({ results: body.item_id ? [await syncItem(body.item_id)] : await syncAllOnce() }),
   // The page asks on open and when its tab comes back; the server decides whether a sync is due.
   "POST /api/sync-if-due": () => autoSync("page opened"),
-  "GET /api/settings": () => publicSettings(),
-  "POST /api/settings": (body) => { saveSettings(body); return publicSettings(); },
+  "GET /api/settings": (_b, _res, _q, req) => publicSettings(isLocal(req)),
+  "POST /api/settings": (body, _res, _q, req) => { saveSettings(body, isLocal(req)); return publicSettings(isLocal(req)); },
 };
 
 // Routes for bin/daily.mjs alone. The page never calls them, so they need the secret the job reads from a file on
@@ -510,7 +539,7 @@ const server = http.createServer(async (req, res) => {
   if (JOB_ONLY.has(`${req.method} ${url.pathname}`) && !fromJob(req)) return send(res, 403, { error: "the daily job's secret is missing or wrong" });
   try {
     const body = req.method === "POST" ? await readBody(req) : {};
-    const out = await route(body, res, url.searchParams);
+    const out = await route(body, res, url.searchParams, req);
     if (!res.headersSent) send(res, 200, out);
   } catch (e) {
     console.error(now(), req.method, req.url, e.code ?? "", e.message);

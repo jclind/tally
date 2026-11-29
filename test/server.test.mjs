@@ -53,7 +53,7 @@ before(async () => {
   writeFileSync(join(dir, "plaid.env"), `PLAID_CLIENT_ID=cid\nPLAID_SECRET=sec\nPLAID_HOST=http://127.0.0.1:${fake.address().port}\n`);
   const port = 34000 + Math.floor(Math.random() * 1000);
   base = `http://localhost:${port}`;
-  app = spawn(process.execPath, [join(root, "server.mjs")], { env: { ...process.env, TALLY_PORT: String(port), TALLY_KEYS: join(dir, "plaid.env"), TALLY_DATA: join(dir, "data"), TALLY_DISCORD: join(dir, "discord.env"), TALLY_PAYOUTS: join(dir, "payouts.mjs"), TALLY_JOB_SECRET: join(dir, "job-secret"), TALLY_LOGO_HOSTS: `127.0.0.1:${fake.address().port}` }, stdio: "pipe" });
+  app = spawn(process.execPath, [join(root, "server.mjs")], { env: { ...process.env, TALLY_PORT: String(port), TALLY_KEYS: join(dir, "plaid.env"), TALLY_DATA: join(dir, "data"), TALLY_DISCORD: join(dir, "discord.env"), TALLY_PAYOUTS: join(dir, "payouts.mjs"), TALLY_JOB_SECRET: join(dir, "job-secret"), TALLY_HOSTS: "tally.example:8400", TALLY_LOGO_HOSTS: `127.0.0.1:${fake.address().port}` }, stdio: "pipe" });
   for (let i = 0; i < 50; i++) {
     if (await fetch(base + "/api/status").then(() => true, () => false)) return;
     await new Promise((r) => setTimeout(r, 100));
@@ -67,6 +67,9 @@ const stop = (child) => new Promise((done) => { if (!child || child.exitCode !==
 after(async () => { await stop(app); fake?.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const post = (path, body) => fetch(base + path, { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify(body) }).then((r) => r.json());
+// A POST the way it arrives through a proxy such as tailscale serve, which adds X-Forwarded-Host. Pass other headers
+// to play another proxy.
+const proxied = (path, body, extra = { "x-forwarded-host": "tally.example:8400" }) => fetch(base + path, { method: "POST", headers: { "content-type": "application/json", origin: base, ...extra }, body: JSON.stringify(body) });
 // A POST the way bin/daily.mjs sends it, with the secret the server wrote when it started. Pass another secret, or
 // null for no header, to play a caller that isn't the job.
 const jobSecret = () => readFileSync(join(dir, "job-secret"), "utf8");
@@ -301,6 +304,75 @@ test("the daily job's two routes answer only to the secret the server wrote", as
   assert.deepEqual([sent.status, await sent.json()], [200, { ok: true }]);
   // The page's own routes take no secret.
   assert.equal((await fetch(base + "/api/sync-if-due", { method: "POST", headers: { "content-type": "application/json", origin: base }, body: "{}" })).status, 200);
+});
+
+test("the webhook and the connection limit change only in a browser on the same computer", async () => {
+  const hook = "https://discord.com/api/webhooks/123/abc-DEF_9", other = "https://discord.com/api/webhooks/456/zzz";
+  const get = (headers = {}) => fetch(base + "/api/settings", { headers }).then((r) => r.json());
+  assert.equal((await get()).local, true, "a browser on this computer may change them");
+  assert.equal((await get({ "x-forwarded-host": "tally.example:8400" })).local, false, "a browser behind a proxy may not");
+
+  // Through a proxy both are refused, whichever forwarded header the proxy adds, and nothing in the request is saved.
+  const refusedHook = await proxied("/api/settings", { discordWebhook: other });
+  assert.equal(refusedHook.status, 403);
+  assert.match((await refusedHook.json()).error, /on the computer that runs tally/);
+  assert.equal((await proxied("/api/settings", { itemCap: "50" })).status, 403);
+  for (const h of ["x-forwarded-for", "x-forwarded-proto", "forwarded", "x-real-ip", "via"]) assert.equal((await proxied("/api/settings", { itemCap: "50" }, { [h]: "x" })).status, 403, h);
+  assert.equal((await proxied("/api/settings", { bigCharge: "400", itemCap: "50" })).status, 403);
+  // A request for a name in TALLY_HOSTS came through a proxy even when it carries no forwarded header.
+  const named = (body) => new Promise((ok, bad) => http.request({ host: "127.0.0.1", port: new URL(base).port, path: "/api/settings", method: "POST",
+    headers: { host: "tally.example:8400", origin: "https://tally.example:8400", "content-type": "application/json" } }, (res) => { let s = ""; res.on("data", (c) => (s += c)); res.on("end", () => ok([res.statusCode, JSON.parse(s)])); }).on("error", bad).end(JSON.stringify(body)));
+  const [code, why] = await named({ itemCap: "50" });
+  assert.equal(code, 403);
+  assert.match(why.error, /on the computer that runs tally/);
+  assert.equal((await named({ bigCharge: "350" }))[0], 200, "that name may still save the other settings");
+  const after = await get();
+  assert.deepEqual([after.itemCap, after.bigCharge, after.webhook], ["10", "350", "settings"], "nothing changed");
+  // The webhook saved before still goes to the daily job, so an install that pasted one keeps its alerts.
+  assert.equal((await jobPost("/api/daily", {}).then((r) => r.json())).webhook, hook);
+
+  // The other settings still save through a proxy, and both of these still save on this computer.
+  const viaProxy = await proxied("/api/settings", { bigCharge: "400" });
+  assert.deepEqual([viaProxy.status, (await viaProxy.json()).bigCharge], [200, "400"]);
+  assert.equal((await post("/api/settings", { itemCap: "12" })).itemCap, "12");
+  assert.equal((await post("/api/settings", { discordWebhook: other })).webhook, "settings");
+  assert.equal((await jobPost("/api/daily", {}).then((r) => r.json())).webhook, other);
+  await post("/api/settings", { itemCap: "10", bigCharge: "350", discordWebhook: hook });
+});
+
+test("the connection limit holds at exchange, except for a link tally started under the limit", async () => {
+  const status = () => fetch(base + "/api/status").then((r) => r.json());
+  const exchanges = () => calls.filter((c) => c.path === "/item/public_token/exchange").length;
+  const used = (await status()).used;
+  const replies = { ...plaidReplies };
+  let n = 0;
+  plaidReplies["/item/public_token/exchange"] = () => ({ item_id: `extra${++n}`, access_token: `access-extra${n}` });
+  plaidReplies["/transactions/sync"] = () => ({ added: [], modified: [], removed: [], next_cursor: "x", has_more: false });
+  try {
+    // At the limit, a caller that skipped link-token is refused before Plaid is asked for anything.
+    await post("/api/settings", { itemCap: String(used) });
+    const before = exchanges();
+    const r = await fetch(base + "/api/exchange", { method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ public_token: "pub", kind: "bank" }) });
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error, /connections are used/);
+    assert.match((await post("/api/exchange", { public_token: "pub", link_token: "made-up", kind: "bank" })).error, /connections are used/, "a link token tally never handed out doesn't count");
+    assert.deepEqual([exchanges(), (await status()).used], [before, used], "nothing asked of Plaid, nothing stored");
+    assert.match((await post("/api/link-token", { kind: "bank" })).error, /connections are used/);
+
+    // A link started under the limit lands even if the limit is reached before it finishes: Plaid has already made
+    // the connection, so dropping it would spend the slot for nothing.
+    await post("/api/settings", { itemCap: String(used + 1) });
+    const { link_token } = await post("/api/link-token", { kind: "bank" });
+    await post("/api/settings", { itemCap: String(used) });
+    assert.equal((await post("/api/exchange", { public_token: "pub", link_token, institution: { institution_id: "ins_2", name: "Second Bank" }, kind: "bank" })).item_id, "extra1");
+    assert.equal((await status()).used, used + 1);
+    // Each link token covers one bank.
+    assert.match((await post("/api/exchange", { public_token: "pub", link_token, kind: "bank" })).error, /connections are used/);
+    assert.equal((await status()).used, used + 1);
+  } finally {
+    Object.assign(plaidReplies, replies);
+    await post("/api/settings", { itemCap: "10" });
+  }
 });
 
 test("sandbox keys keep their data in sandbox.db, apart from tally.db, read from a UTF-16 keys file", async () => {

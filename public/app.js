@@ -68,7 +68,7 @@ document.getElementById("tabbar").innerHTML = NAV.map(([p, , i, short]) => `<a h
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.code ? `${j.code}: ${j.error}` : j.error || `HTTP ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(j.code ? `${j.code}: ${j.error}` : j.error || `HTTP ${r.status}`), { status: r.status });
   return j;
 }
 
@@ -922,6 +922,8 @@ PAGES.accounts = async () => {
 
 // ---------- settings ----------
 // Every setting saves as it changes. The webhook never comes back from the server; the page only learns where one is.
+// The connection limit and the webhook change only in a browser on the computer that runs tally (set.local). Anywhere
+// else they show as text, so there's no field that can't save.
 // A long path wraps at its slashes (either kind, for Windows), not mid-name.
 const path = (p) => esc(p).replace(/[\\/]/g, "$&<wbr>");
 const SYNC_CHOICES = [["1", "If older than 1 hour"], ["6", "If older than 6 hours"], ["12", "If older than 12 hours"], ["24", "If older than a day"], ["off", "Never"]];
@@ -933,6 +935,9 @@ PAGES.settings = async () => {
   const on = set.alerts === "on";
   const hookLine = set.webhook === "file" ? "Using the webhook in ~/.config/tally/discord.env. Paste one here to replace it."
     : set.webhook === "settings" ? "A webhook is saved. Paste a new one to replace it." : "";
+  const THERE = "in a browser on the computer that runs tally";
+  const hookElsewhere = set.webhook === "file" ? "Using the webhook in ~/.config/tally/discord.env."
+    : set.webhook === "settings" ? `A webhook is saved. Change it ${THERE}.` : `Add one ${THERE}.`;
   let look = "system";
   try { look = localStorage.getItem("tally-appearance") || "system"; } catch {}
   $page.innerHTML = `<div class="layout"><div class="stack">
@@ -946,20 +951,25 @@ PAGES.settings = async () => {
         <div class="hint">tally also syncs when it starts, and every morning if the daily job is installed.</div></div>
       <div class="ok" data-for="autoSync" role="status"></div></div>
     <div class="card sets"><h2>Plaid</h2>
-      <div class="setrow plain"><div><label for="itemcap">Connection limit</label>
+      ${set.local ? `<div class="setrow plain"><div><label for="itemcap">Connection limit</label>
         <div class="hint">Plaid's free Trial plan allows 10, and removing one doesn't give its slot back. Raise this only if your plan allows more.</div></div>
         <span class="amtin"><span class="fld"><input id="itemcap" data-key="itemCap" inputmode="numeric" value="${esc(set.itemCap)}"></span></span></div>
-      <div class="ok" data-for="itemCap" role="status"></div></div>
+      <div class="ok" data-for="itemCap" role="status"></div>`
+      : `<div class="setrow plain"><div><span class="lbl">Connection limit</span>
+        <div class="hint">Change it ${THERE}.</div></div>
+        <span class="lbl">${esc(set.itemCap)}</span></div>`}</div>
     <div class="card sets"><h2>Discord alerts</h2>
       <div class="setrow plain"><div><label for="alerts">Post alerts to Discord</label>
         <div class="hint">With the daily sync: a big charge, a budget that goes over, a subscription that costs more, a goal reached, or a bank that stops syncing.</div></div>
         <input type="checkbox" role="switch" class="switch" id="alerts" data-key="alerts" ${on ? "checked" : ""}></div>
       <div class="ok" data-for="alerts" role="status"></div>
       <div class="alertopts" ${on ? "" : "hidden"}>
-        <div class="setrow stacked"><label for="hook">Webhook URL</label>
+        ${set.local ? `<div class="setrow stacked"><label for="hook">Webhook URL</label>
           <input id="hook" class="text" data-key="discordWebhook" type="url" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/…">
           <div class="hint">${hookLine || "In Discord, open a channel's settings, then Integrations, then Webhooks, and copy the URL."}</div></div>
-        <div class="ok" data-for="discordWebhook" role="status"></div>
+        <div class="ok" data-for="discordWebhook" role="status"></div>`
+        : `<div class="setrow stacked"><span class="lbl">Webhook URL</span>
+          <div class="hint">${hookElsewhere}</div></div>`}
         <div class="setrow"><label for="bigcharge">Alert for one charge of</label>
           <span class="amtin"><span class="fld"><span class="cur">$</span><input id="bigcharge" data-key="bigCharge" inputmode="numeric" value="${esc(set.bigCharge)}"></span></span></div>
         <div class="ok" data-for="bigCharge" role="status"></div>
@@ -994,7 +1004,7 @@ PAGES.settings = async () => {
       if (key === "alerts" || key === "discordWebhook") { await PAGES.settings(); document.getElementById(el.id)?.focus({ preventScroll: true }); }
       const now = $page.querySelector(`.ok[data-for="${key}"]`);
       now.textContent = "Saved"; now.classList.remove("bad");
-    } catch { ok.textContent = BAD[key] ?? "Couldn't save that."; ok.classList.add("bad"); }
+    } catch (e) { ok.textContent = e.status === 403 ? e.message : BAD[key] ?? "Couldn't save that."; ok.classList.add("bad"); }
   });
 };
 
@@ -1008,7 +1018,7 @@ async function link({ kind, itemId }, msg) {
       onSuccess: async (public_token, meta) => {
         if (itemId) { msg("Fixed. Syncing…"); await api("/api/sync", { item_id: itemId }); return PAGES.accounts(); }
         msg(`Linked ${meta.institution?.name ?? "it"}. Pulling data…`);
-        try { await api("/api/exchange", { public_token, institution: meta.institution, kind }); META = null; await render(); }
+        try { await api("/api/exchange", { public_token, link_token, institution: meta.institution, kind }); META = null; await render(); }
         catch (e) { msg(e.message, true); }
       },
       onExit: (err) => { if (err) msg(`${err.error_code ?? ""}: ${err.display_message ?? err.error_message ?? "Link closed"}`, true); },

@@ -226,6 +226,15 @@ daily job. The connection limit is the `itemCap` setting (default 10, or `TALLY_
 A request for a Host outside loopback and `TALLY_HOSTS` is logged once per name. Discord alerts are opt-in (`alerts`, off unless an old `discord.env` exists). The webhook pasted there is stored in
 `settings` and never returned by `GET /api/settings`; `POST /api/daily` hands it to `bin/daily.mjs` with the alerts.
 
+The webhook and the connection limit, `LOCAL_ONLY` in `server.mjs`, save only from a browser on the same computer:
+a loopback Host and no forwarded header, checked by `isLocal`. `tailscale serve` sets `X-Forwarded-Host` on every
+request, so a device on the tailnet gets a 403 for those two and the page shows them as text, told by `local` in
+`GET /api/settings`. Every other setting still saves from anywhere. A value saved earlier is still read, so nothing
+migrates. The server only ever sees loopback connections, so anything that runs on the computer, or tunnels in over
+ssh, counts as local. `exchange` checks the limit too, and keeps a bank only when under it or when the link token is
+one `linkToken` handed out under it during this run. Plaid makes the connection when its window finishes, so a refusal
+there never gives a slot back.
+
 ## Gig payouts
 
 `GET /api/payouts` gives weekly payouts per gig platform, by the week the work happened. It's empty unless
