@@ -364,6 +364,12 @@ test("the connection limit holds at exchange, except for a link tally started un
     await post("/api/settings", { itemCap: String(used + 1) });
     const { link_token } = await post("/api/link-token", { kind: "bank" });
     await post("/api/settings", { itemCap: String(used) });
+    // A failed exchange doesn't spend the link: the connection exists at Plaid, so the retry has to get through.
+    const working = plaidReplies["/item/public_token/exchange"];
+    plaidReplies["/item/public_token/exchange"] = () => ({ status: 500, error_code: "INTERNAL_SERVER_ERROR", error_message: "try again" });
+    assert.ok((await post("/api/exchange", { public_token: "pub", link_token, kind: "bank" })).error, "the failed exchange reports an error");
+    assert.equal((await status()).used, used);
+    plaidReplies["/item/public_token/exchange"] = working;
     assert.equal((await post("/api/exchange", { public_token: "pub", link_token, institution: { institution_id: "ins_2", name: "Second Bank" }, kind: "bank" })).item_id, "extra1");
     assert.equal((await status()).used, used + 1);
     // Each link token covers one bank.

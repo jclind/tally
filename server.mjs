@@ -146,12 +146,13 @@ async function linkToken({ kind, itemId }) {
 async function exchange({ public_token, link_token, institution, kind }) {
   const cap = Number(settings().itemCap);
   const ours = issued.get(link_token) > Date.now();
-  issued.delete(link_token);
   if (itemCount() >= cap && !ours) throw Object.assign(new Error(`All ${cap} connections are used, so this bank wasn't added.`), { status: 409 });
   const r = await plaid("/item/public_token/exchange", { public_token });
   db.prepare(`INSERT OR REPLACE INTO items (item_id, access_token, institution_id, institution_name, kind, created_at)
               VALUES (?, ?, ?, ?, ?, ?)`).run(r.item_id, r.access_token, institution?.institution_id ?? null,
     institution?.name ?? null, kind ?? null, now());
+  // Spent only once the bank is stored. If Plaid fails the exchange, the same link can try again at the limit.
+  issued.delete(link_token);
   await syncItem(r.item_id).catch(() => {});
   return { item_id: r.item_id };
 }
