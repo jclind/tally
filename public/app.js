@@ -331,7 +331,8 @@ PAGES.overview = async (q) => {
   const m = monthName(s.month), pm = monthName(shiftMonth(s.month, -1));
   $hero.innerHTML = budgetHero(s, "overview");
 
-  const coming = s.unlisted.filter((u) => !u.transfer && u.amount < 0).reduce((t, u) => t - u.amount, 0);
+  // Missing when the files are newer than the running server, between an update and its restart.
+  const coming = (s.unlisted ?? []).filter((u) => !u.transfer && u.amount < 0).reduce((t, u) => t - u.amount, 0);
   const net = s.income - s.spent, mx = Math.max(s.income, s.spent, 1);
   const cash = `<div class="card c-cash"><h2>Cash flow</h2>
     <div class="sub"><b class="num">${money(Math.abs(net))}</b> more ${net < 0 ? "out than in" : "in than out"}${s.current ? " so far" : ""}</div>
