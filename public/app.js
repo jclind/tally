@@ -255,6 +255,14 @@ const txMark = (t) => t.logo ? `<span class="cav lg">${logoImg(t.logo)}</span>` 
 const activityRow = (t) => `<div class="row${t.pending ? " pending" : ""}">${txMark(t)}<span class="w"><b>${esc(nice(t.who))}${t.pending ? '<span class="tag">pending</span>' : ""}</b><small>${shortDate(t.date)}, ${esc(label(t.cat))}</small></span>
   <span class="amt">${amt(t.amount)}<small class="acct">${esc(short(t.account_name))}</small></span></div>`;
 
+// Money in a balance that the bank hasn't listed yet (unlisted() in lib/report.mjs), drawn like a pending transaction.
+// It has no name or category until the bank sends it, so there's no category button.
+const waitingName = (u) => `Money ${u.transfer ? "moved" : u.amount < 0 ? "in" : "out"}`;
+const waitingRow = (u) => `<div class="row pending">${catDot("OTHER")}<span class="w"><b>${waitingName(u)}<span class="tag">pending</span></b><small>${shortDate(u.date)}, no details yet</small></span>
+  <span class="amt">${amt(u.amount)}<small class="acct">${esc(short(u.account_name))}</small></span></div>`;
+// Transactions newest first, with unlisted money at the top of its day.
+const withWaiting = (rows, waiting) => [...(waiting ?? []).map((u) => ({ ...u, waiting: true })), ...rows].sort((a, b) => (a.date < b.date) - (a.date > b.date));
+
 const FREQ = { WEEKLY: "Weekly", BIWEEKLY: "Every 2 weeks", SEMI_MONTHLY: "Twice a month", MONTHLY: "Monthly", ANNUALLY: "Yearly", UNKNOWN: "Irregular" };
 // Plaid predicts the next date from past charges, so it's "expected", not a due date. Most bills are monthly,
 // so only other frequencies are named.
@@ -323,11 +331,12 @@ PAGES.overview = async (q) => {
   const m = monthName(s.month), pm = monthName(shiftMonth(s.month, -1));
   $hero.innerHTML = budgetHero(s, "overview");
 
+  const coming = s.unlisted.filter((u) => !u.transfer && u.amount < 0).reduce((t, u) => t - u.amount, 0);
   const net = s.income - s.spent, mx = Math.max(s.income, s.spent, 1);
   const cash = `<div class="card c-cash"><h2>Cash flow</h2>
     <div class="sub"><b class="num">${money(Math.abs(net))}</b> more ${net < 0 ? "out than in" : "in than out"}${s.current ? " so far" : ""}</div>
     <div class="cfr">${[["Earned", s.income, "var(--mint)"], ["Spent", s.spent, "var(--pink)"]].map(([k, v, c]) => `<div class="lab"><span>${k}</span><b class="num">${money(v)}</b></div><div class="t"><i style="width:${(v / mx) * 100}%;background:${c}"></i></div>`).join("")}</div>
-    <div class="note">${s.current ? `Last month by this day you'd spent <b class="num">${money(s.spentLastMonthSoFar)}</b>.` : `${pm} came to <b class="num">${money(s.spentLastMonth)}</b> in all.`}</div></div>`;
+    <div class="note">${coming ? `<b class="num">${money(coming)}</b> in is pending, so it isn't counted yet.<br>` : ""}${s.current ? `Last month by this day you'd spent <b class="num">${money(s.spentLastMonthSoFar)}</b>.` : `${pm} came to <b class="num">${money(s.spentLastMonth)}</b> in all.`}</div></div>`;
 
   // Summary cards on Home show whole dollars; the Activity list keeps cents.
   const sl = slices(s.categories), total = s.categories.reduce((t, c) => t + c.spent, 0);
@@ -361,7 +370,7 @@ PAGES.overview = async (q) => {
       : `<div class="empty" style="margin-top:8px">No budgets yet.</div>`}</div>`;
 
   const activity = `<div class="card span2 c-activity"><h2>Recent activity <a href="#/transactions${s.current ? "" : `?month=${s.month}`}">All activity</a></h2>
-    <div style="margin-top:8px">${s.recent.map(activityRow).join("") || `<div class="empty">Nothing yet.</div>`}</div></div>`;
+    <div style="margin-top:8px">${withWaiting(s.recent, s.unlisted).slice(0, 8).map((t) => t.waiting ? waitingRow(t) : activityRow(t)).join("") || `<div class="empty">Nothing yet.</div>`}</div></div>`;
 
   // The markup is in the phone's reading order; the desktop grid places the same cards by area.
   $page.innerHTML = `<div class="home">${budgetsCard}${where}${activity}${comingUpCard(s.bills)}${netWorthCard(s.netWorth, s.netWorthHistory)}${cash}</div>`;
@@ -411,17 +420,21 @@ PAGES.transactions = async (q) => {
     for (const [id, key] of KEYS) { const v = document.getElementById(id).value.trim(); if (v) p.set(key, v); }
     return p;
   };
-  const rowHtml = (t) => `${t.date !== lastDay ? `<tr class="day"><th colspan="4" scope="rowgroup">${dayName((lastDay = t.date))}</th></tr>` : ""}<tr class="${t.pending ? "pending" : ""}" data-id="${esc(t.transaction_id)}">
+  const waitingCells = (u) => `<td><div class="nmw">${catDot("OTHER")}<div class="nm"><span>${waitingName(u)}</span><span class="tag">pending</span></div></div><div class="who-sub muted">No details yet</div></td>
+      <td class="cat-col muted">No details yet</td>
+      <td class="acct-col muted"><span class="clip">${esc(short(u.account_name))}</span></td>
+      <td class="amt">${amt(u.amount)}<small class="acct-sub">${esc(short(u.account_name))}</small></td></tr>`;
+  const rowHtml = (t) => `${t.date !== lastDay ? `<tr class="day"><th colspan="4" scope="rowgroup">${dayName((lastDay = t.date))}</th></tr>` : ""}${t.waiting ? `<tr class="pending">${waitingCells(t)}` : `<tr class="${t.pending ? "pending" : ""}" data-id="${esc(t.transaction_id)}">
       <td><div class="nmw">${txMark(t)}<div class="nm"><span title="${esc(nice(t.who))}">${esc(nice(t.who))}</span>${t.pending ? '<span class="tag">pending</span>' : ""}</div></div><div class="who-sub">${catBtn(t)}</div></td>
       <td class="cat-col">${catBtn(t)}</td>
       <td class="acct-col muted"><span class="clip">${esc(short(t.account_name))}</span></td>
-      <td class="amt">${amt(t.amount)}<small class="acct-sub">${esc(short(t.account_name))}</small></td></tr>`;
+      <td class="amt">${amt(t.amount)}<small class="acct-sub">${esc(short(t.account_name))}</small></td></tr>`}`;
   // A message row (no results, an error) is a plain block, not the phone's two-line transaction grid.
   const msgRow = (html) => `<tr class="msg"><td colspan="4" class="empty">${html}</td></tr>`;
   // Draw a result set. "Show more" is one button updated in place, so keyboard focus stays on it.
   function paint(r, append) {
     if (!append) { lastDay = null; offset = 0; }
-    const html = r.rows.map(rowHtml).join("");
+    const html = (append ? r.rows : withWaiting(r.rows, r.unlisted)).map(rowHtml).join("");
     if (append) $rows.insertAdjacentHTML("beforeend", html);
     else $rows.innerHTML = html || msgRow(`No transactions match.<br><button class="more" id="clear">Clear the filters</button>`);
     document.getElementById("clear")?.addEventListener("click", () => go("transactions"));
@@ -456,7 +469,7 @@ PAGES.transactions = async (q) => {
       do {
         const p = params(); p.set("limit", "100"); p.set("offset", String((append ? offset : 0) + all.rows.length));
         const r = await api(`/api/transactions?${p}`);
-        all.rows.push(...r.rows); all.total = r.total; all.sum = r.sum;
+        all.rows.push(...r.rows); all.unlisted ??= r.unlisted; all.total = r.total; all.sum = r.sum;
         if (!r.rows.length) break;
       } while (!append && all.rows.length < Math.min(keep, all.total));
     } catch {

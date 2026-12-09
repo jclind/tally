@@ -426,3 +426,56 @@ test("goals track an account's balance toward a target, one goal per account", (
   assert.deepEqual(again.map((x) => x.text), ["Goal reached: Second try. Brokerage has $5000."], "a new goal that reuses a removed goal's id still alerts");
   assert.equal(r.goals(db, "2027-04-01")[0].late, false, "a goal with no date is never late");
 });
+
+test("money in a balance that no transaction explains shows as unlisted until the bank lists it", () => {
+  const db = fixture();
+  const bal = db.prepare("INSERT OR REPLACE INTO balances VALUES (?, 'chk', 'depository', ?)");
+  for (let d = 9; d <= 12; d++) bal.run(`2026-11-${String(d).padStart(2, "0")}`, 1000);
+  assert.deepEqual(r.unlisted(db, "2026-11-13"), [], "a balance that matches its transactions");
+
+  // A deposit lands in the balance on the 13th.
+  db.exec("UPDATE accounts SET current = 1750 WHERE account_id = 'chk'");
+  r.recordBalances(db, "2026-11-13");
+  const [u, ...rest] = r.unlisted(db, "2026-11-14");
+  assert.deepEqual(rest, []);
+  assert.deepEqual([u.account_name, u.amount, u.date, u.transfer], ["Checking", -750, "2026-11-13", false]);
+  const s = r.summary(db, "2026-11-14");
+  assert.equal(s.unlisted.length, 1);
+  assert.equal(s.income, 500, "unlisted money isn't income");
+  assert.deepEqual(r.summary(db, "2026-11-14", "2026-10").unlisted, [], "a past month shows none");
+
+  // Activity lists it without a filter, and under its own account or month only.
+  const listed = (f) => r.transactions(db, f, "2026-11-14").unlisted.length;
+  assert.equal(listed({}), 1);
+  assert.equal(listed({ account: "chk" }), 1);
+  assert.equal(listed({ account: "card" }), 0);
+  assert.equal(listed({ month: "2026-11" }), 1);
+  assert.equal(listed({ month: "2026-10" }), 0);
+  assert.equal(listed({ q: "shell" }), 0);
+  assert.equal(listed({ cat: "GAS" }), 0);
+  assert.equal(listed({ offset: "100" }), 0);
+
+  // Ten days on with no transaction, it stops guessing.
+  assert.equal(r.unlisted(db, "2026-11-22").length, 1);
+  assert.deepEqual(r.unlisted(db, "2026-11-23"), []);
+
+  // The bank lists it, dated a day later than the balance moved.
+  db.exec("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES ('dep', 'i1', 'chk', '2026-11-14', 'DEPOSIT', -750, 0, 'TRANSFER_IN')");
+  assert.deepEqual(r.unlisted(db, "2026-11-13"), [], "dated tomorrow, but it already explains the balance");
+  assert.deepEqual(r.unlisted(db, "2026-11-14"), []);
+});
+
+test("unlisted money: matching amounts are a transfer, and a bank that lists pending charges is left alone", () => {
+  const db = fixture();
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('sav', 'i1', 'Savings', 'depository', 400)");
+  const bal = db.prepare("INSERT INTO balances VALUES (?, ?, 'depository', ?)");
+  for (const d of ["2026-11-10", "2026-11-11", "2026-11-12"]) { bal.run(d, "chk", 1000); bal.run(d, "sav", 400); }
+  db.exec("UPDATE accounts SET current = 800 WHERE account_id = 'chk'; UPDATE accounts SET current = 600 WHERE account_id = 'sav'");
+  assert.deepEqual(r.unlisted(db, "2026-11-13").map((u) => [u.account_id, u.amount, u.date, u.transfer]),
+    [["chk", 200, "2026-11-13", true], ["sav", -200, "2026-11-13", true]]);
+  db.exec("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending) VALUES ('p', 'i1', 'chk', '2026-11-13', 'STORE', 200, 1)");
+  assert.deepEqual(r.unlisted(db, "2026-11-13").map((u) => u.account_id), ["sav"]);
+  // Two days of history is too little to say what's settled.
+  db.exec("DELETE FROM balances WHERE date = '2026-11-10'");
+  assert.deepEqual(r.unlisted(db, "2026-11-13"), []);
+});

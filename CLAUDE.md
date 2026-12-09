@@ -83,6 +83,10 @@ All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`. Plaid's 
   page is in. On `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` the sync restarts from its first cursor (3 tries).
 - Net worth history is the `balances` table: one row per account per day, written on every sync. A sync that
   fails keeps the account's last known balance, so the line doesn't dip. History starts 2026-11-12.
+- Unlisted money (`unlisted()`): many banks send Plaid no pending transactions, so a deposit is in the balance before
+  it's in the list. tally compares each cash account's balance with its transactions over 30 days and shows the
+  difference on Home and Activity as a pending row. It never counts as income or spending; Home's Cash flow says
+  what's waiting. It shows nothing when the history is too short or doesn't settle.
 - `?month=YYYY-MM` on the summary, spending, and budgets endpoints shows that month whole. The current month
   runs through today, and "last month" is compared through the same day.
 
