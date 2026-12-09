@@ -333,11 +333,14 @@ PAGES.overview = async (q) => {
 
   // Missing when the files are newer than the running server, between an update and its restart.
   const coming = (s.unlisted ?? []).filter((u) => !u.transfer && u.amount < 0).reduce((t, u) => t - u.amount, 0);
+  // One deposit links to a search for its amount, several to the month's transfers.
+  const unc = s.uncounted ?? [], uncSum = unc.reduce((t, u) => t - u.amount, 0);
+  const uncLink = txLink({ ...(unc.length === 1 ? { q: uncSum.toFixed(2) } : { cat: "TRANSFER" }), month: s.month });
   const net = s.income - s.spent, mx = Math.max(s.income, s.spent, 1);
   const cash = `<div class="card c-cash"><h2>Cash flow</h2>
     <div class="sub"><b class="num">${money(Math.abs(net))}</b> more ${net < 0 ? "out than in" : "in than out"}${s.current ? " so far" : ""}</div>
     <div class="cfr">${[["Earned", s.income, "var(--mint)"], ["Spent", s.spent, "var(--pink)"]].map(([k, v, c]) => `<div class="lab"><span>${k}</span><b class="num">${money(v)}</b></div><div class="t"><i style="width:${(v / mx) * 100}%;background:${c}"></i></div>`).join("")}</div>
-    <div class="note">${coming ? `<b class="num">${money(coming)}</b> in is pending, so it isn't counted yet.<br>` : ""}${s.current ? `Last month by this day you'd spent <b class="num">${money(s.spentLastMonthSoFar)}</b>.` : `${pm} came to <b class="num">${money(s.spentLastMonth)}</b> in all.`}</div></div>`;
+    <div class="note">${coming ? `<b class="num">${money(coming)}</b> in is pending, so it isn't counted yet.<br>` : ""}${unc.length ? `<b class="num">${money(uncSum)}</b> in <a href="${uncLink}">isn't counted as income</a>.<br>` : ""}${s.current ? `Last month by this day you'd spent <b class="num">${money(s.spentLastMonthSoFar)}</b>.` : `${pm} came to <b class="num">${money(s.spentLastMonth)}</b> in all.`}</div></div>`;
 
   // Summary cards on Home show whole dollars; the Activity list keeps cents.
   const sl = slices(s.categories), total = s.categories.reduce((t, c) => t + c.spent, 0);

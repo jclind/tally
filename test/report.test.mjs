@@ -505,3 +505,43 @@ test("unlisted money: dated when it arrived, and quiet when the list can't be tr
   db.exec("DELETE FROM transactions WHERE account_id = 'chk'");
   assert.deepEqual(found(), [], "no transactions at all");
 });
+
+test("transfers pair up by amount, each side once, within 3 days", () => {
+  const db = fixture();
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('sav', 'i1', 'Savings', 'depository', 400), ('third', 'i1', 'Third', 'depository', 9)");
+  const add = (id, account, date, amount, cat = "TRANSFER_IN") => db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES (?, 'i1', ?, ?, ?, ?, 0, ?)").run(id, account, date, id, amount, cat);
+  add("out", "chk", "2026-11-10", 200, "TRANSFER_OUT"); add("in", "sav", "2026-11-12", -200);
+  add("other", "third", "2026-11-13", -200);
+  add("late-out", "chk", "2026-11-10", 75, "TRANSFER_OUT"); add("late-in", "sav", "2026-11-14", -75);
+  add("shop", "chk", "2026-11-12", 60, "FOOD_AND_DRINK"); add("gift", "sav", "2026-11-12", -60);
+  add("small", "sav", "2026-11-12", -49.99);
+  add("self-out", "sav", "2026-11-20", 90, "TRANSFER_OUT"); add("self-in", "sav", "2026-11-20", -90);
+  const found = r.transferPairs(db, "2026-11-01", "2026-11-30");
+  for (const id of ["out", "in"]) assert.ok(found.has(id), id);
+  for (const id of ["other", "late-in", "gift", "self-in"]) assert.ok(!found.has(id), id);
+
+  const ids = (today = "2026-11-25") => r.uncounted(db, "2026-11", today).map((t) => t.transaction_id);
+  assert.deepEqual(ids().sort(), ["gift", "late-in", "other", "self-in"]);
+  assert.deepEqual(ids("2026-11-12"), ["gift"], "nothing dated after today");
+  assert.deepEqual(r.uncounted(db, "2026-10", "2026-11-25"), []);
+  const before = r.summary(db, "2026-11-25");
+  assert.equal(before.income, 500, "none of it is income by itself");
+  r.setCategory(db, { transaction_id: "gift", category: "INCOME" });
+  r.setCategory(db, { transaction_id: "other", category: "TRANSFER" });
+  assert.deepEqual(ids().sort(), ["late-in", "self-in"], "a category on one settles it");
+  assert.equal(r.summary(db, "2026-11-25").income, 560);
+});
+
+test("unlisted money with its other side already listed is a transfer", () => {
+  const db = fixture();
+  for (let d = 10; d <= 16; d++) db.prepare("INSERT INTO balances VALUES (?, 'chk', 'depository', 1000)").run(`2026-11-${d}`);
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('sav', 'i1', 'Savings', 'depository', 400)");
+  db.exec("UPDATE accounts SET current = 1300 WHERE account_id = 'chk'");
+  assert.equal(r.unlisted(db, "2026-11-17")[0].transfer, false);
+  db.exec("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES ('out', 'i1', 'sav', '2026-11-16', 'TO CHECKING', 300, 0, 'TRANSFER_OUT')");
+  assert.equal(r.unlisted(db, "2026-11-17")[0].transfer, true);
+  // The same money out can't explain two deposits.
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('third', 'i1', 'Third', 'depository', 9)");
+  db.exec("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES ('in', 'i1', 'third', '2026-11-16', 'FROM SAVINGS', -300, 0, 'TRANSFER_IN')");
+  assert.equal(r.unlisted(db, "2026-11-17")[0].transfer, false);
+});

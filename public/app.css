@@ -157,6 +157,7 @@ main.wrap { margin-top: -84px; padding-bottom: 64px; }
 .c-cash { display: flex; flex-direction: column; }
 .c-cash .note { margin-top: auto; }
 .note b { color: var(--ink); }
+.note a { font-weight: 600; color: var(--deep); } .note a:hover { text-decoration: underline; }
 
 /* ---------- donut ---------- */
 .ring { position: relative; flex: none; }

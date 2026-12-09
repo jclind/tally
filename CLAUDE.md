@@ -87,6 +87,10 @@ All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`. Plaid's 
   it's in the list. tally compares each cash account's balance with its transactions over 30 days and shows the
   difference on Home and Activity as a pending row. It never counts as income or spending; Home's Cash flow says
   what's waiting. It shows nothing when the history is too short or doesn't settle.
+- Moving money isn't income. Plaid's transfers stay out of income. A match (`transferPairs()`: the same amount out of
+  one account and into another within 3 days) labels pending money "Money moved". No match proves nothing, since the
+  other side may be at a bank tally can't see, so it never becomes income by itself: Home's Cash flow names unmatched
+  deposits of $50 or more (`uncounted()`) until the owner sets a category on them, Transfer included.
 - `?month=YYYY-MM` on the summary, spending, and budgets endpoints shows that month whole. The current month
   runs through today, and "last month" is compared through the same day.
 
