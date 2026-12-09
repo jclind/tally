@@ -545,3 +545,21 @@ test("unlisted money with its other side already listed is a transfer", () => {
   db.exec("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES ('in', 'i1', 'third', '2026-11-16', 'FROM SAVINGS', -300, 0, 'TRANSFER_IN')");
   assert.equal(r.unlisted(db, "2026-11-17")[0].transfer, false);
 });
+
+test("transfers of one amount on nearby days all pair up, and a card payment isn't a deposit's other side", () => {
+  const db = fixture();
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('sav', 'i1', 'Savings', 'depository', 400), ('third', 'i1', 'Third', 'depository', 9)");
+  const add = (id, account, date, amount, detail = null) => db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category, category_detail) VALUES (?, 'i1', ?, ?, ?, ?, 0, ?, ?)").run(id, account, date, id, amount, amount < 0 ? "TRANSFER_IN" : "TRANSFER_OUT", detail);
+  const left = () => r.summary(db, "2026-11-25").uncounted.map((t) => t.transaction_id);
+  // Two transfers: the second leaves the day after the first lands, so the nearest pair is the wrong one.
+  add("out1", "chk", "2026-11-08", 100); add("in1", "sav", "2026-11-10", -100); add("out2", "chk", "2026-11-11", 100); add("in2", "sav", "2026-11-13", -100);
+  // One sum passed through Savings the same day, and one across the end of a month.
+  add("hop4", "third", "2026-11-18", -500); add("hop1", "chk", "2026-11-18", 500); add("hop2", "sav", "2026-11-18", -500); add("hop3", "sav", "2026-11-18", 500);
+  add("edge-in", "sav", "2026-10-30", -80); add("edge-out", "chk", "2026-11-02", 80);
+  assert.deepEqual(left(), []);
+  assert.deepEqual(r.uncounted(db, "2026-10", "2026-11-25"), []);
+  add("card-pay", "chk", "2026-11-20", 50, "LOAN_PAYMENTS_CREDIT_CARD_PAYMENT"); add("venmo", "sav", "2026-11-20", -50);
+  assert.deepEqual(left(), ["venmo"]);
+  r.setCategory(db, { transaction_id: "venmo", category: "TRANSFER", merchant: true });
+  assert.deepEqual(left(), [], "a rule for its merchant settles it");
+});
