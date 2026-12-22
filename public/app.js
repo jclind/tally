@@ -65,8 +65,17 @@ const href = (page) => `#/${page === "overview" ? "" : page}`;
 document.getElementById("seg").innerHTML = NAV.map(([p, n]) => `<a href="${href(p)}" data-page="${p}">${n}${p === "accounts" ? '<span class="dot" hidden></span>' : ""}</a>`).join("");
 document.getElementById("tabbar").innerHTML = NAV.map(([p, , i, short]) => `<a href="${href(p)}" data-page="${p}">${icon(i, 22)}${short}${p === "accounts" ? '<span class="dot" hidden></span>' : ""}</a>`).join("");
 
+// A read that hasn't answered in 15 seconds is given up on, so a request lost on the way leaves an error and a retry
+// instead of the last page sitting there. Writes get no limit: a sync waits on the banks and can take longer.
+const READ_LIMIT_MS = 15_000;
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  let r;
+  try {
+    r = await fetch(path, body === undefined ? { signal: AbortSignal.timeout(READ_LIMIT_MS) } : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  } catch (e) {
+    if (e.name === "TimeoutError") throw new Error(`tally didn't answer within ${READ_LIMIT_MS / 1000} seconds.`);
+    throw e;
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(j.code ? `${j.code}: ${j.error}` : j.error || `HTTP ${r.status}`), { status: r.status });
   return j;
@@ -99,6 +108,8 @@ async function render() {
   if (page === "settings") gear.setAttribute("aria-current", "page"); else gear.removeAttribute("aria-current");
   closePicker(); closeMenu();
   const g = GEN;
+  // A page that takes a moment dims the one it replaces, so a slow answer reads as loading, not as a click that missed.
+  const slow = setTimeout(() => { if (!stale(g)) { $page.classList.add("loading"); $page.setAttribute("aria-busy", "true"); } }, 300);
   try {
     META ??= await api("/api/meta");
     if (stale(g)) return;
@@ -106,7 +117,11 @@ async function render() {
   } catch (e) {
     if (stale(g)) return;
     $hero.innerHTML = "";
-    $page.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`;
+    $page.innerHTML = `<div class="notice bad load-failed"><span>Couldn't load this page. ${esc(e.message)}</span><button class="retry">Try again</button></div>`;
+    $page.querySelector(".retry").onclick = render;
+  } finally {
+    clearTimeout(slow);
+    if (!stale(g)) { $page.classList.remove("loading"); $page.removeAttribute("aria-busy"); }
   }
   api("/api/status").then((s) => {
     const bad = s.items.some((i) => i.last_error);

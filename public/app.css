@@ -144,6 +144,11 @@ main.wrap { margin-top: -84px; padding-bottom: 64px; }
 .empty { color: var(--ink2); padding: 4px 0; }
 .notice { background: var(--card); border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; box-shadow: var(--shadow); white-space: pre-wrap; }
 .notice.bad { color: var(--danger); }
+.load-failed { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.load-failed .retry { background: none; border: 1px solid var(--field); border-radius: 8px; min-height: 40px; padding: 7px 14px; color: var(--deep); font-weight: 700; cursor: pointer; }
+.load-failed .retry:hover { background: var(--field-hover); }
+/* The page being replaced, while the next one loads. Clicks on it would act on a page that's on its way out. */
+main.loading { opacity: .5; pointer-events: none; transition: opacity .15s; }
 .over { color: var(--danger); }
 .in { color: var(--deep); }
 .muted { color: var(--ink2); }
