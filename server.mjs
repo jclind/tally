@@ -461,7 +461,8 @@ const send = (res, code, body, type = "application/json") => {
   res.end(type === "application/json" ? JSON.stringify(body) : body);
 };
 
-const STATIC = { "/": ["index.html", "text/html; charset=utf-8"], "/app.js": ["app.js", "text/javascript"], "/app.css": ["app.css", "text/css"] };
+const STATIC = { "/": ["index.html", "text/html; charset=utf-8"], "/app.js": ["app.js", "text/javascript"], "/app.css": ["app.css", "text/css"],
+  "/favicon.svg": ["favicon.svg", "image/svg+xml"] };
 
 // ?month=YYYY-MM, never later than this month. Anything else means this month.
 function pickMonth(q) {

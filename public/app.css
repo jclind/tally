@@ -3,7 +3,7 @@
 :root {
   --teal: #1B8382; --deep: #006B68; --mint: #00CDA9; --tint: #E5FAF5; --pink: #F877A5; --danger: #B4234D;
   --ink: #24272C; --ink2: #5E656C; --line: #E4E9EC; --track: #EDF1F2; --hover: #F4F8F8;
-  --field: #C9D1D6; --placeholder: #A9B0B6; --field-hover: #F4FBF9;
+  --field: #899399; --placeholder: #A9B0B6; --field-hover: #F4FBF9;
   --font: "Avenir Next", Avenir, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --shadow: 0 1px 2px rgba(20, 60, 60, .06), 0 8px 24px rgba(20, 90, 90, .07);
   /* Surfaces, so a theme only redefines tokens: the page, the band, cards, fields, and what sits on the band. */
@@ -41,6 +41,7 @@ html, body { margin: 0; background: var(--page); color: var(--ink); }
 body { font: 16px/24px var(--font); -webkit-font-smoothing: antialiased; min-height: 100vh; }
 a { color: inherit; text-decoration: none; }
 button, input, select { font: inherit; color: inherit; }
+input[type=checkbox] { accent-color: var(--teal); }
 .num { font-variant-numeric: tabular-nums; }
 :focus-visible { outline: 2px solid var(--deep); outline-offset: 2px; }
 .band :focus-visible { outline-color: var(--on-band); }
@@ -451,6 +452,9 @@ table.tx { width: 100%; border-collapse: collapse; font-size: 16px; table-layout
   .track { margin-bottom: 26px; }
   .hero .big { font-size: 44px; line-height: 52px; }
   .hero .big span { font-size: 20px; }
+  /* The band overlaps the card 24px here, one line of the sum, so the sum keeps 12px of its own room: 12px under
+     the search row and 12px over the card, as on desktop, whether or not a search is set. */
+  .hero .fsum { margin-top: -8px; height: 12px; }
   main.wrap { padding-bottom: calc(96px + env(safe-area-inset-bottom)); }
   .layout, .cols2, .stack, .side { gap: 16px; }
   .cols2 { grid-template-columns: minmax(0, 1fr); }
