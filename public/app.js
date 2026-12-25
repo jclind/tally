@@ -413,7 +413,7 @@ PAGES.transactions = async (q) => {
   // when a filter or search is set, inside the band's bottom padding so the list doesn't move. (Fable, round 3.)
   $hero.innerHTML = `<div class="k">Activity</div>
     <div class="filters">
-      <input type="search" id="fq" placeholder="Search names or amounts" aria-label="Search transactions by name, amount, or category" value="${esc(q.get("q") ?? "")}">
+      <input type="search" id="fq" placeholder="Search names or amounts" title="Separate several searches with commas, like apple, panera" aria-label="Search transactions by name, amount, or category. Separate several with commas." value="${esc(q.get("q") ?? "")}">
       <button class="ftoggle" id="ftoggle" aria-expanded="false" aria-controls="fsel">Filters<span id="fcount" class="fcount off"></span></button>
       <div class="fsel" id="fsel"><select id="fmonth" aria-label="Month"><option value="">All months</option>${months.map((m) => `<option value="${m}">${monthYear(m)}</option>`).join("")}</select>
       <select id="fcat" aria-label="Category"><option value="">All categories</option>${cats.map((c) => `<option value="${c}">${esc(label(c))}</option>`).join("")}</select>

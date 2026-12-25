@@ -179,6 +179,34 @@ test("search ignores case, spaces, and punctuation, and finds amounts and catego
   assert.equal(r.transactions(db, { q: "'" }).total, r.transactions(db, {}).total);
 });
 
+test("a whole-dollar search matches every amount in that dollar, and commas search for several terms", () => {
+  const db = fixture();
+  const add = db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, merchant_name, amount, pending, category, category_detail) VALUES (?, 'i1', 'card', '2026-11-09', ?, ?, ?, 0, 'GENERAL_SERVICES', null)");
+  add.run("s1", "STORE 1", "Store One", 105.93);
+  add.run("s2", "CAFE 1", "Cafe One", 105);
+  add.run("s3", "BIG BUY", "Big Buy", 1250);
+  const ids = (q) => r.transactions(db, { q }).rows.map((t) => t.transaction_id).sort();
+  assert.deepEqual(ids("105"), ["s1", "s2"]);
+  assert.deepEqual(ids("105.93"), ["s1"]);
+  assert.deepEqual(ids("105.00"), ["s2"]);
+  assert.deepEqual(ids("store, kroger"), ["s1", "t2"]);
+  assert.deepEqual(ids("shell,"), ["t1", "t8"]);
+  assert.deepEqual(ids("40, 60"), ["t1", "t2"]);
+  assert.deepEqual(ids("$1,250"), ["s3"]);
+  assert.deepEqual(ids("1,250.00"), ["s3"]);
+  assert.deepEqual(ids("-$20"), ["t6"]);
+  assert.deepEqual(ids("-1,250"), ["s3"]);
+});
+
+test("a virtual card charge Plaid calls a transfer counts as spending", () => {
+  const db = fixture();
+  db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, merchant_name, amount, pending, category, category_detail) VALUES ('v1', 'i1', 'chk', '2026-11-10', 'PWP*Privacy 2026-11-08', 'PWP*Privacy 2026-11-08', 12.5, 0, 'TRANSFER_OUT', 'TRANSFER_OUT_OTHER_TRANSFER_OUT')").run();
+  assert.equal(db.prepare("SELECT cat FROM tx WHERE transaction_id = 'v1'").get().cat, "OTHER");
+  assert.equal(r.spentBetween(db, "2026-11-01", "2026-11-30"), 40 + 60 - 20 + 250 + 12.5);
+  r.setCategory(db, { transaction_id: "v1", category: "ENTERTAINMENT" });
+  assert.equal(db.prepare("SELECT cat FROM tx WHERE transaction_id = 'v1'").get().cat, "ENTERTAINMENT");
+});
+
 test("a merchant rule is flagged, so the page can offer to undo it", () => {
   const db = fixture();
   r.setCategory(db, { transaction_id: "t1", category: "TRAVEL", merchant: true });

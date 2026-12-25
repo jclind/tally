@@ -63,6 +63,8 @@ All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`. Plaid's 
 - A price increase: the two or three charges before the latest are one price (to the cent) and the latest is at
   least 50 cents more, compared in integer cents. A stream mixing prices never counts. The note lasts one charge,
   and the daily alert (setting `priceAlerts`, on by default) fires once per increase within 45 days.
+- A virtual card charge (Privacy.com, `PWP*Privacy <date>`) is spending, though Plaid calls it a transfer out. Its name
+  changes with every charge, so it counts as Other until the owner sets a category on that transaction.
 - Plaid sends some merchant names as empty strings. Treat `''` as missing (`nullif`).
 - Budgets are the owner's, added one category at a time; tally never fills them in. The Not budgeted field's hint is
   the 3-month average rounded up to $10 (a one-click fill for every category was removed 2026-11-17).
