@@ -924,7 +924,7 @@ PAGES.accounts = async () => {
     const owes = t === "credit" || t === "loan", sign = (n) => owes ? -n : n;
     const list = accounts.filter((a) => a.type === t), total = list.filter((a) => !a.closed_at).reduce((x, a) => x + (a.current ?? 0), 0);
     return `<div class="card"><h2>${name} <span class="aside num tot">${signed(sign(total))}</span></h2><div style="margin-top:8px">
-      ${list.map((a) => `<div class="row${a.closed_at ? " closed" : ""}"><span class="w"><b>${esc(short(a.name))}${a.closed_at ? '<span class="tag">closed</span>' : ""}</b><small>${esc(a.inst)}${a.mask ? `, ending ${esc(a.mask)}` : ""}${a.closed_at ? `, closed ${shortDate(a.closed_at.slice(0, 10))}` : t === "credit" && a.credit_limit ? `, ${money(a.credit_limit)} limit` : ""}</small></span><span class="amt num">${a.closed_at ? "" : signed(sign(a.current ?? 0), true)}</span></div>`).join("")}</div></div>`;
+      ${list.map((a) => `<div class="row${a.closed_at ? " closed" : ""}"><span class="w"><b>${esc(short(a.name))}${a.closed_at ? '<span class="tag">closed</span>' : ""}</b><small>${esc(a.inst)}${a.mask ? `, ending ${esc(a.mask)}` : ""}${a.closed_at ? `, closed ${shortDate(new Date(a.closed_at).toLocaleDateString("en-CA"))}` : t === "credit" && a.credit_limit ? `, ${money(a.credit_limit)} limit` : ""}</small></span><span class="amt num">${a.closed_at ? "" : signed(sign(a.current ?? 0), true)}</span></div>`).join("")}</div></div>`;
   };
   const groups = GROUPS.filter(([t]) => accounts.some((a) => a.type === t)).map(groupCard).join("");
   // When every connection synced cleanly in the same minute, the time is said once at the top.

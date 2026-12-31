@@ -73,3 +73,9 @@ test("a weekly bill late from last month doesn't hide this month's charges", asy
   bill("Rent", "MONTHLY", "2026-12-31", 700);
   assert.match((await draw(db, "bills", "2027-01-01")).page, /Rest of January \$750 /);
 });
+
+test("an account closed in the evening shows that day, not the next one in UTC", async () => {
+  const { db } = money();
+  db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = 'chk'").run(new Date("2026-12-30T22:00:00").toISOString());
+  assert.match((await draw(db, "accounts", "2026-12-31")).page, /closed Dec 30/);
+});
