@@ -607,3 +607,19 @@ test("totals are whole cents, so spending that equals a budget isn't over it", (
   assert.equal(s.history.at(-1).spent, 50.3);
   assert.equal(r.transactions(db, { month: "2026-12" }).sum, 50.3);
 });
+
+test("the net worth line ends on today's net worth when an account closes, or has a type that isn't counted", () => {
+  const db = fixture(), today = "2026-12-31", last = () => r.netWorthHistory(db, 365, today).at(-1).total;
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('old', 'i1', 'Old savings', 'depository', 2000)");
+  r.recordBalances(db, "2026-12-30");
+  r.recordBalances(db, today);
+  assert.equal(last(), r.netWorth(db).total);
+  // It closes at noon, after the morning's sync wrote today's row.
+  db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = 'old'").run(new Date(`${today}T12:00:00`).toISOString());
+  r.recordBalances(db, today);
+  assert.equal(last(), r.netWorth(db).total);
+  assert.equal(r.netWorthHistory(db, 365, today)[0].total, r.netWorth(db).total + 2000, "the day before still counts it");
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('misc', 'i1', 'Misc', 'other', 70)");
+  r.recordBalances(db, today);
+  assert.equal(last(), r.netWorth(db).total);
+});
