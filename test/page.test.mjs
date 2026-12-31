@@ -39,10 +39,10 @@ async function draw(db, page, today, query = "") {
   const ctx = vm.createContext({
     Date: FixedDate, URLSearchParams, AbortSignal, setTimeout: () => 0, clearTimeout() {}, location: { hash: "" }, window: { addEventListener() {}, scrollTo() {} },
     document: { getElementById: (id) => id === "month" ? null : el(id), querySelectorAll: () => [], querySelector: () => null, addEventListener() {}, removeEventListener() {}, documentElement: { dataset: {} }, activeElement: null },
-    fetch: async (path) => { const u = new URL(path, "http://x"), out = structuredClone(JSON.parse(JSON.stringify(routes[u.pathname](u.searchParams)))); return { ok: true, json: async () => out }; },
+    fetch: async (path) => { const u = new URL(path, "http://x"), out = JSON.parse(JSON.stringify(routes[u.pathname](u.searchParams))); return { ok: true, json: async () => out }; },
   });
   vm.runInContext(`${readFileSync(new URL("../public/app.js", import.meta.url), "utf8")}\nglobalThis.go = async (page, q, meta) => { META = meta; await PAGES[page](q); };`, ctx);
-  await new Promise((ok) => setTimeout(ok, 20)); // let the page's own first draw finish
+  await new Promise((ok) => setImmediate(ok)); // the page draws itself once when it loads, all in microtasks
   await ctx.go(page, new URLSearchParams(query), routes["/api/meta"]());
   const text = (h) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return { hero: text(els.hero.innerHTML), page: text(els.page.innerHTML) };
