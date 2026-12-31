@@ -8,12 +8,15 @@ let META = null;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const usd0 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const usd2 = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-const money = (n, cents = false) => (cents ? usd2 : usd0).format(n ?? 0);
+// A few cents below zero rounds to "-$0", so that drops its minus sign.
+const money = (n, cents = false) => (cents ? usd2 : usd0).format(n ?? 0).replace(/^-(\$0(\.00)?)$/, "$1");
+// Amounts are floating point, and a plain sum of cents can land a hair under a half dollar and round the wrong way.
+const sumCents = (values) => Math.round(values.reduce((t, v) => t + v, 0) * 100) / 100;
 // Plaid: positive is money out. Money in shows with a plus, in teal.
 // Whole-dollar values for a list that add up to the list's rounded total: floor each, then give the leftover dollars
 // to the largest fractions. Otherwise eight rounded rows can sum to $1,768 under a $1,767 total.
 function wholeDollars(values, keys = values.map((_, i) => String(i))) {
-  const floors = values.map(Math.floor), left = Math.round(values.reduce((t, v) => t + v, 0)) - floors.reduce((t, v) => t + v, 0);
+  const floors = values.map(Math.floor), left = Math.round(sumCents(values)) - floors.reduce((t, v) => t + v, 0);
   values.map((v, i) => [v - floors[i], i]).sort((a, b) => b[0] - a[0] || String(keys[a[1]]).localeCompare(String(keys[b[1]]))).slice(0, Math.max(0, left)).forEach(([, i]) => floors[i]++);
   return floors;
 }
@@ -358,10 +361,10 @@ PAGES.overview = async (q) => {
     <div class="note">${coming ? `<b class="num">${money(coming)}</b> in is pending, so it isn't counted yet.<br>` : ""}${unc.length ? `<b class="num">${money(uncSum)}</b> in <a href="${uncLink}">isn't counted as income</a>.<br>` : ""}${s.current ? `Last month by this day you'd spent <b class="num">${money(s.spentLastMonthSoFar)}</b>.` : `${pm} came to <b class="num">${money(s.spentLastMonth)}</b> in all.`}</div></div>`;
 
   // Summary cards on Home show whole dollars; the Activity list keeps cents.
-  const sl = slices(s.categories), total = s.categories.reduce((t, c) => t + c.spent, 0);
+  const sl = slices(s.categories), total = sumCents(s.categories.map((c) => c.spent));
   // The ring can only draw money out. A category with net refunds is a signed row under the legend, and the ring's
   // center shows what the ring draws.
-  const refunds = s.categories.filter((c) => c.spent < 0), drawn = sl.reduce((t, c) => t + c.spent, 0);
+  const refunds = s.categories.filter((c) => c.spent < 0), drawn = sumCents(sl.map((c) => c.spent));
   const dollars = dollarsByCat(s.categories), whole = sl.map((c) => sliceDollars(c, dollars));
   const refundRows = refunds.map((c) => `<a href="${txLink({ cat: c.cat, month: s.month })}"><span class="sw" style="background:${catColor(c.cat)}"></span><span class="l">${esc(label(c.cat))} refunds</span><b class="num">${signed(dollars.get(c.cat))}</b></a>`).join("");
   const where = `<div class="card c-where"><h2>Where it went <a class="hlink" href="#/spending${s.current ? "" : `?month=${s.month}`}">All categories</a></h2>
@@ -574,8 +577,8 @@ PAGES.spending = async (q) => {
   const g = GEN;
   const r = await api(`/api/spending${month ? `?month=${month}` : ""}`);
   if (stale(g)) return;
-  const total = r.categories.reduce((s, c) => s + c.spent, 0), n = r.categories.reduce((s, c) => s + c.n, 0);
-  const dollars = dollarsByCat(r.categories), drawn = slices(r.categories).reduce((t, c) => t + c.spent, 0);
+  const total = sumCents(r.categories.map((c) => c.spent)), n = r.categories.reduce((s, c) => s + c.n, 0);
+  const dollars = dollarsByCat(r.categories), drawn = sumCents(slices(r.categories).map((c) => c.spent));
   const prev = r.history.find((h) => h.month === shiftMonth(r.month, -1));
   $hero.innerHTML = `${monthMenu(r.month, r.history, "spending", "spending")}
     <div class="big num">${money(total)}</div>
@@ -829,10 +832,13 @@ PAGES.bills = async (_q, pre) => {
   // A predicted date already past is a late charge that still counts this month.
   const dueMonth = (r) => { const m = (r.predicted_next_date ?? "").slice(0, 7); return !m ? "later" : m < thisMonth() ? thisMonth() : m; };
   const restOfMonth = (r) => {
-    let n = 0, d = new Date(r.predicted_next_date + "T12:00:00");
-    if (d.toLocaleDateString("en-CA").slice(0, 7) < thisMonth()) return cost(r);
-    while (d.toLocaleDateString("en-CA").slice(0, 7) === thisMonth() && n < (MAX[r.frequency] ?? 6)) { n++; if (!STEP[r.frequency]) break; d = new Date(d.getTime() + STEP[r.frequency] * 864e5); }
-    return n * cost(r);
+    const step = STEP[r.frequency], day = (d) => d.toLocaleDateString("en-CA"), month = (d) => day(d).slice(0, 7), today = day(new Date());
+    if (!step) return cost(r);
+    // A weekly charge whose date has passed is late and counts once, plus each of its dates from today to the month's end.
+    let n = 0, late = 0, d = new Date(r.predicted_next_date + "T12:00:00");
+    while (day(d) < today) { late = 1; d = new Date(d.getTime() + step * 864e5); }
+    while (month(d) === thisMonth() && n < (MAX[r.frequency] ?? 6)) { n++; d = new Date(d.getTime() + step * 864e5); }
+    return (late + n) * cost(r);
   };
   const groups = [];
   for (const r of bills) {
@@ -918,7 +924,7 @@ PAGES.accounts = async () => {
     const owes = t === "credit" || t === "loan", sign = (n) => owes ? -n : n;
     const list = accounts.filter((a) => a.type === t), total = list.filter((a) => !a.closed_at).reduce((x, a) => x + (a.current ?? 0), 0);
     return `<div class="card"><h2>${name} <span class="aside num tot">${signed(sign(total))}</span></h2><div style="margin-top:8px">
-      ${list.map((a) => `<div class="row${a.closed_at ? " closed" : ""}"><span class="w"><b>${esc(short(a.name))}${a.closed_at ? '<span class="tag">closed</span>' : ""}</b><small>${esc(a.inst)}${a.mask ? `, ending ${esc(a.mask)}` : ""}${a.closed_at ? `, closed ${shortDate(a.closed_at.slice(0, 10))}` : t === "credit" && a.credit_limit ? `, ${money(a.credit_limit)} limit` : ""}</small></span><span class="amt num">${a.closed_at ? "" : signed(sign(a.current ?? 0), true)}</span></div>`).join("")}</div></div>`;
+      ${list.map((a) => `<div class="row${a.closed_at ? " closed" : ""}"><span class="w"><b>${esc(short(a.name))}${a.closed_at ? '<span class="tag">closed</span>' : ""}</b><small>${esc(a.inst)}${a.mask ? `, ending ${esc(a.mask)}` : ""}${a.closed_at ? `, closed ${shortDate(new Date(a.closed_at).toLocaleDateString("en-CA"))}` : t === "credit" && a.credit_limit ? `, ${money(a.credit_limit)} limit` : ""}</small></span><span class="amt num">${a.closed_at ? "" : signed(sign(a.current ?? 0), true)}</span></div>`).join("")}</div></div>`;
   };
   const groups = GROUPS.filter(([t]) => accounts.some((a) => a.type === t)).map(groupCard).join("");
   // When every connection synced cleanly in the same minute, the time is said once at the top.

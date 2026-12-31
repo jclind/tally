@@ -196,6 +196,15 @@ test("a whole-dollar search matches every amount in that dollar, and commas sear
   assert.deepEqual(ids("1,250.00"), ["s3"]);
   assert.deepEqual(ids("-$20"), ["t6"]);
   assert.deepEqual(ids("-1,250"), ["s3"]);
+  // An amount with a comma is one term inside a list too, when its $ or cents show it's an amount.
+  add.run("s4", "KIOSK", "Kiosk", 1.25);
+  add.run("s5", "DESK", "Desk", 250);
+  assert.deepEqual(ids("kroger, $1,250"), ["s3", "t2"]);
+  assert.deepEqual(ids("$1,250.00, kroger"), ["s3", "t2"]);
+  assert.deepEqual(ids("1,250.00,kroger"), ["s3", "t2"]);
+  assert.deepEqual(ids("40,250, kroger"), ["s5", "t1", "t2", "t7"]);
+  // The minus sign tally prints is a longer one than the keyboard's.
+  assert.deepEqual(ids("−$20.00"), ["t6"]);
 });
 
 test("a virtual card charge Plaid calls a transfer counts as spending", () => {
@@ -590,4 +599,48 @@ test("transfers of one amount on nearby days all pair up, and a card payment isn
   assert.deepEqual(left(), ["venmo"]);
   r.setCategory(db, { transaction_id: "venmo", category: "TRANSFER", merchant: true });
   assert.deepEqual(left(), [], "a rule for its merchant settles it");
+});
+
+test("totals are whole cents, so spending that equals a budget isn't over it", () => {
+  const db = fixture();
+  const add = db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES (?, 'i1', 'card', '2026-12-05', 'CLINIC', ?, 0, ?)");
+  // As floating point these add up to 50.00000000000001 and 0.30000000000000004.
+  [6.45, 10.46, 33.09].forEach((v, i) => add.run(`m${i}`, v, "MEDICAL"));
+  add.run("f1", 0.1, "TRAVEL"); add.run("f2", 0.2, "BANK_FEES");
+  r.setBudget(db, { category: "MEDICAL", monthly: 50 }, "2026-12-01");
+  const s = r.summary(db, "2026-12-31");
+  assert.equal(s.budgets[0].spent, 50);
+  assert.equal(s.budgets[0].spent > s.budgets[0].limit, false);
+  assert.equal(s.everythingElse.spent, 0.3);
+  assert.equal(s.spent, 50.3);
+  assert.equal(s.history.at(-1).spent, 50.3);
+  assert.equal(r.transactions(db, { month: "2026-12" }).sum, 50.3);
+});
+
+test("the net worth line ends on today's net worth when an account closes, or has a type that isn't counted", () => {
+  const db = fixture(), today = "2026-12-31", last = () => r.netWorthHistory(db, 365, today).at(-1).total;
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('old', 'i1', 'Old savings', 'depository', 2000)");
+  r.recordBalances(db, "2026-12-30");
+  r.recordBalances(db, today);
+  assert.equal(last(), r.netWorth(db).total);
+  // It closes at noon, after the morning's sync wrote today's row.
+  db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = 'old'").run(new Date(`${today}T12:00:00`).toISOString());
+  r.recordBalances(db, today);
+  assert.equal(last(), r.netWorth(db).total);
+  assert.equal(r.netWorthHistory(db, 365, today)[0].total, r.netWorth(db).total + 2000, "the day before still counts it");
+  db.exec("INSERT INTO accounts (account_id, item_id, name, type, current) VALUES ('misc', 'i1', 'Misc', 'other', 70)");
+  r.recordBalances(db, today);
+  assert.equal(last(), r.netWorth(db).total);
+});
+
+test("a search written as an amount matches amounts, not numbers inside names", () => {
+  const db = fixture();
+  const add = db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES (?, 'i1', 'chk', '2026-11-09', ?, ?, 0, 'TRANSFER_OUT')");
+  add.run("v1", "PWP*Privacy 2026-11-08", 12.5);
+  add.run("v2", "STORE 2000", 75);
+  const find = (q) => { const { rows, sum } = r.transactions(db, { q }); return [rows.map((t) => t.transaction_id).sort(), sum]; };
+  for (const q of ["$20", "-$20", "-20", "20.00", "$20.00"]) assert.deepEqual(find(q), [["t6"], -20], q);
+  assert.deepEqual(find("20")[0], ["t6", "v1", "v2"], "a bare number can be part of a name");
+  assert.deepEqual(find("2000")[0], ["v2"]);
+  assert.deepEqual(find("$20.555")[0], [], "not an amount, and no name has it");
 });
