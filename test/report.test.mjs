@@ -632,3 +632,15 @@ test("the net worth line ends on today's net worth when an account closes, or ha
   r.recordBalances(db, today);
   assert.equal(last(), r.netWorth(db).total);
 });
+
+test("a search written as an amount matches amounts, not numbers inside names", () => {
+  const db = fixture();
+  const add = db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES (?, 'i1', 'chk', '2026-11-09', ?, ?, 0, 'TRANSFER_OUT')");
+  add.run("v1", "PWP*Privacy 2026-11-08", 12.5);
+  add.run("v2", "STORE 2000", 75);
+  const find = (q) => { const { rows, sum } = r.transactions(db, { q }); return [rows.map((t) => t.transaction_id).sort(), sum]; };
+  for (const q of ["$20", "-$20", "-20", "20.00", "$20.00"]) assert.deepEqual(find(q), [["t6"], -20], q);
+  assert.deepEqual(find("20")[0], ["t6", "v1", "v2"], "a bare number can be part of a name");
+  assert.deepEqual(find("2000")[0], ["v2"]);
+  assert.deepEqual(find("$20.555")[0], [], "not an amount, and no name has it");
+});
