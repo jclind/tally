@@ -40,7 +40,8 @@ The install guide is https://tally.jesselind.com. Its source is `site/`, publish
 
 ## Money rules
 
-All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`. Plaid's sign: positive is money out.
+All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`; `test/page.test.mjs` checks the figures the
+pages draw. Plaid's sign: positive is money out.
 
 - Category order: a single-transaction override, then a merchant rule, then Plaid's category. Plaid's
   transfers and card payments become `TRANSFER`; gas and groceries get their own categories.
@@ -65,6 +66,8 @@ All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`. Plaid's 
   and the daily alert (setting `priceAlerts`, on by default) fires once per increase within 45 days.
 - A virtual card charge (Privacy.com, `PWP*Privacy <date>`) is spending, though Plaid calls it a transfer out. Its name
   changes with every charge, so it counts as Other until the owner sets a category on that transaction.
+- Every spending and income total is rounded to cents where it's added up (`SUM` in `lib/report.mjs`, `sumCents` in `public/app.js`),
+  since a floating point sum can land a hair over a budget or under a half dollar.
 - Plaid sends some merchant names as empty strings. Treat `''` as missing (`nullif`).
 - Budgets are the owner's, added one category at a time; tally never fills them in. The Not budgeted field's hint is
   the 3-month average rounded up to $10 (a one-click fill for every category was removed 2026-11-17).
@@ -79,7 +82,7 @@ All of them live in `lib/report.mjs`, tested in `test/report.test.mjs`. Plaid's 
   account, so two goals never count the same money. Reaching one alerts once.
 - Nothing dated after today counts yet: every month figure takes `upTo` (today), so "so far" numbers agree.
 - An account Plaid's `/accounts/get` stops listing is closed (`closed_at`): kept for its transactions, left out of
-  net worth and balances. It reopens if Plaid lists it again.
+  net worth and balances. It reopens if `/accounts/get` lists it again; `/transactions/sync` can name a closed one.
 - A category set on a pending charge moves to the posted charge (`pending_transaction_id`).
 - `/transactions/sync` pages are collected first and written in one transaction; the cursor moves only when every
   page is in. On `TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION` the sync restarts from its first cursor (3 tries).
