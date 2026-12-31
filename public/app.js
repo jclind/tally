@@ -832,11 +832,11 @@ PAGES.bills = async (_q, pre) => {
   // A predicted date already past is a late charge that still counts this month.
   const dueMonth = (r) => { const m = (r.predicted_next_date ?? "").slice(0, 7); return !m ? "later" : m < thisMonth() ? thisMonth() : m; };
   const restOfMonth = (r) => {
-    const step = STEP[r.frequency], month = (d) => d.toLocaleDateString("en-CA").slice(0, 7);
+    const step = STEP[r.frequency], day = (d) => d.toLocaleDateString("en-CA"), month = (d) => day(d).slice(0, 7), today = day(new Date());
     if (!step) return cost(r);
-    // A weekly charge still late from last month counts once, plus each of its dates in this month.
+    // A weekly charge whose date has passed is late and counts once, plus each of its dates from today to the month's end.
     let n = 0, late = 0, d = new Date(r.predicted_next_date + "T12:00:00");
-    while (month(d) < thisMonth()) { late = 1; d = new Date(d.getTime() + step * 864e5); }
+    while (day(d) < today) { late = 1; d = new Date(d.getTime() + step * 864e5); }
     while (month(d) === thisMonth() && n < (MAX[r.frequency] ?? 6)) { n++; d = new Date(d.getTime() + step * 864e5); }
     return (late + n) * cost(r);
   };

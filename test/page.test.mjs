@@ -70,6 +70,8 @@ test("a weekly bill late from last month doesn't hide this month's charges", asy
   // December has the one late charge left. January has that one, then the 6th, 13th, 20th, and 27th.
   assert.match((await draw(db, "bills", "2026-12-31")).page, /Rest of December \$10 /);
   assert.match((await draw(db, "bills", "2027-01-01")).page, /Rest of January \$50 /);
+  // By the 29th those January dates have passed, so only the late charge is left.
+  assert.match((await draw(db, "bills", "2027-01-29")).page, /Rest of January \$10 /);
   bill("Rent", "MONTHLY", "2026-12-31", 700);
   assert.match((await draw(db, "bills", "2027-01-01")).page, /Rest of January \$750 /);
 });
