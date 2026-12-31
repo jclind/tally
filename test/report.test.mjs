@@ -591,3 +591,19 @@ test("transfers of one amount on nearby days all pair up, and a card payment isn
   r.setCategory(db, { transaction_id: "venmo", category: "TRANSFER", merchant: true });
   assert.deepEqual(left(), [], "a rule for its merchant settles it");
 });
+
+test("totals are whole cents, so spending that equals a budget isn't over it", () => {
+  const db = fixture();
+  const add = db.prepare("INSERT INTO transactions (transaction_id, item_id, account_id, date, name, amount, pending, category) VALUES (?, 'i1', 'card', '2026-12-05', 'CLINIC', ?, 0, ?)");
+  // As floating point these add up to 50.00000000000001 and 0.30000000000000004.
+  [6.45, 10.46, 33.09].forEach((v, i) => add.run(`m${i}`, v, "MEDICAL"));
+  add.run("f1", 0.1, "TRAVEL"); add.run("f2", 0.2, "BANK_FEES");
+  r.setBudget(db, { category: "MEDICAL", monthly: 50 }, "2026-12-01");
+  const s = r.summary(db, "2026-12-31");
+  assert.equal(s.budgets[0].spent, 50);
+  assert.equal(s.budgets[0].spent > s.budgets[0].limit, false);
+  assert.equal(s.everythingElse.spent, 0.3);
+  assert.equal(s.spent, 50.3);
+  assert.equal(s.history.at(-1).spent, 50.3);
+  assert.equal(r.transactions(db, { month: "2026-12" }).sum, 50.3);
+});
