@@ -196,6 +196,15 @@ test("a whole-dollar search matches every amount in that dollar, and commas sear
   assert.deepEqual(ids("1,250.00"), ["s3"]);
   assert.deepEqual(ids("-$20"), ["t6"]);
   assert.deepEqual(ids("-1,250"), ["s3"]);
+  // An amount with a comma is one term inside a list too, when its $ or cents show it's an amount.
+  add.run("s4", "KIOSK", "Kiosk", 1.25);
+  add.run("s5", "DESK", "Desk", 250);
+  assert.deepEqual(ids("kroger, $1,250"), ["s3", "t2"]);
+  assert.deepEqual(ids("$1,250.00, kroger"), ["s3", "t2"]);
+  assert.deepEqual(ids("1,250.00,kroger"), ["s3", "t2"]);
+  assert.deepEqual(ids("40,250, kroger"), ["s5", "t1", "t2", "t7"]);
+  // The minus sign tally prints is a longer one than the keyboard's.
+  assert.deepEqual(ids("−$20.00"), ["t6"]);
 });
 
 test("a virtual card charge Plaid calls a transfer counts as spending", () => {
