@@ -201,6 +201,22 @@ test("an account Plaid stops listing is closed: kept, but out of net worth", asy
   assert.equal(nw1 - nw2, 2000);
 });
 
+test("a closed account stays closed when a late transaction names it", async () => {
+  const acct2 = { ...acct, account_id: "acc2", name: "Old Savings", balances: { current: 2000 } };
+  const before = await status();
+  assert.ok(before.items[0].accounts.find((a) => a.account_id === "acc2").closed_at, "closed by the test above");
+  // Plaid's sync lists the accounts its transactions belong to, and a closed account's last ones can post late.
+  const late = () => ({ added: [{ ...tx("late", 5), account_id: "acc2" }], modified: [], removed: [], next_cursor: "c8", has_more: false, accounts: [acct, acct2] });
+  await withReplies({ "/transactions/sync": late }, () => post("/api/sync", {}));
+  const old = (await status()).items[0].accounts.find((a) => a.account_id === "acc2");
+  assert.equal(old.closed_at, before.items[0].accounts.find((a) => a.account_id === "acc2").closed_at);
+  assert.equal((await fetch(base + "/api/summary").then((r) => r.json())).netWorth.cash, 100);
+  // It opens again only when Plaid's list of open accounts has it.
+  await withReplies({ "/accounts/get": () => ({ accounts: [acct, acct2] }), "/transactions/sync": () => ({ added: [], modified: [], removed: [{ transaction_id: "late" }], next_cursor: "c9", has_more: false }) }, () => post("/api/sync", {}));
+  assert.equal((await status()).items[0].accounts.find((a) => a.account_id === "acc2").closed_at, null);
+  await withReplies({ "/transactions/sync": () => ({ added: [], modified: [], removed: [], next_cursor: "c9", has_more: false }) }, () => post("/api/sync", {}));
+});
+
 test("budgets take their options over the API, and goals list only open accounts", async () => {
   assert.deepEqual(await post("/api/budget", { category: "GROCERIES", monthly: 90, every: 3, start: "2026-11" }), { ok: true });
   assert.match((await post("/api/budget", { category: "GROCERIES", every: 4 })).error, /every 1, 2, 3, 6, or 12/);

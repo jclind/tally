@@ -157,17 +157,20 @@ async function exchange({ public_token, link_token, institution, kind }) {
   return { item_id: r.item_id };
 }
 
+// A closed account keeps its closed_at here, since /transactions/sync lists any account its transactions belong to, closed
+// ones too. Only markClosed() closes or reopens one.
 function saveAccounts(itemId, accounts) {
   const st = db.prepare(`INSERT OR REPLACE INTO accounts (account_id, item_id, name, official_name, mask, type, subtype, current, available,
-    credit_limit, currency, updated_at, closed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)`);
+    credit_limit, currency, updated_at, closed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,(SELECT closed_at FROM accounts WHERE account_id = ?))`);
   for (const a of accounts) st.run(a.account_id, itemId, a.name, a.official_name ?? null, a.mask ?? null, a.type, a.subtype ?? null,
-    a.balances?.current ?? null, a.balances?.available ?? null, a.balances?.limit ?? null, a.balances?.iso_currency_code ?? null, now());
+    a.balances?.current ?? null, a.balances?.available ?? null, a.balances?.limit ?? null, a.balances?.iso_currency_code ?? null, now(), a.account_id);
 }
 
 // /accounts/get lists an Item's open accounts. One it no longer lists was closed (or unshared in update mode):
-// keep it for its transactions, but stop counting its last balance.
+// keep it for its transactions, but stop counting its last balance. It reopens if Plaid lists it again.
 function markClosed(itemId, accounts) {
   const open = new Set(accounts.map((a) => a.account_id));
+  for (const id of open) db.prepare("UPDATE accounts SET closed_at = NULL WHERE account_id = ?").run(id);
   for (const { account_id } of db.prepare("SELECT account_id FROM accounts WHERE item_id = ? AND closed_at IS NULL").all(itemId))
     if (!open.has(account_id)) db.prepare("UPDATE accounts SET closed_at = ? WHERE account_id = ?").run(now(), account_id);
 }
