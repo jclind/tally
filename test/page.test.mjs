@@ -63,3 +63,13 @@ test("a month whose refunds cancel its spending reads $0, not -$0", async () => 
   spend("2026-11-05", 20); spend("2026-11-06", -20.3); spend("2026-12-05", 40);
   assert.doesNotMatch((await draw(db, "spending", "2026-12-31")).page, /[-−]\$0(?!\d)/);
 });
+
+test("a weekly bill late from last month doesn't hide this month's charges", async () => {
+  const { db, bill } = money();
+  bill("Gym", "WEEKLY", "2026-12-30", 10);
+  // December has the one late charge left. January has that one, then the 6th, 13th, 20th, and 27th.
+  assert.match((await draw(db, "bills", "2026-12-31")).page, /Rest of December \$10 /);
+  assert.match((await draw(db, "bills", "2027-01-01")).page, /Rest of January \$50 /);
+  bill("Rent", "MONTHLY", "2026-12-31", 700);
+  assert.match((await draw(db, "bills", "2027-01-01")).page, /Rest of January \$750 /);
+});
